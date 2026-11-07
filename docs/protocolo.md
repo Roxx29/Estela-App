@@ -1,4 +1,4 @@
-# Protocolo de Escuchar juntos (v1)
+# Protocolo de Escuchar juntos (v2: con Modo fiesta)
 
 Servidor: Cloudflare Worker + Durable Objects (`server/`). Un Durable Object por sala.
 Todos los mensajes son JSON de texto (máx. 4096 bytes) con un campo `tipo`. Los campos
@@ -109,6 +109,47 @@ miembros aprobados. `token` es secreto: guárdalo para `reconectar` y no lo mues
 | `sala-llena` | Ya hay 10 miembros aprobados (al unirse o al `aprobar`) |
 | `token-invalido` | `reconectar` con token incorrecto o caducado |
 | `limite` | Demasiados mensajes, chats, sugerencias, intentos sin identificarse o solicitudes pendientes |
+
+## Modo fiesta (v2)
+
+Siempre activo. La cola vive en el servidor (Durable Object); el anfitrión la ejecuta en su Chrome con la extensión.
+
+**Versión:** `crear`, `unirse` y `reconectar` llevan `version: 2`. Si falta o es menor, el servidor responde `error` `version` ("Actualiza Estela") y cierra.
+
+### Cliente → servidor (fiesta)
+
+| `tipo` | Campos | Quién | Respuesta |
+|---|---|---|---|
+| `encolar` | `videoId` (`^[A-Za-z0-9_-]{11}$`), `titulo` (1–200), `artista` (0–200), `duracion` (0–86400) | aprobado | a todos `cola` |
+| `quitar` | `qid` (entero) | anfitrión | a todos `cola` |
+| `siguiente` | `qid` (el que empieza a sonar) | **solo anfitrión** | saca `qid` de la cola si es la cabeza (si no, se ignora); a todos `cola` con `sonando` |
+| `control` | `accion`: `pausa` \| `reanudar` \| `saltar`; `qid` (el que suena según el emisor, o `null`) | aprobado | al anfitrión `control` con `id`, `nombre`; a todos `aviso` (`{nombre} pausó/saltó`) |
+| `ajustes` | `saltar_invitados` (bool) | anfitrión | a todos `ajustes` |
+
+Límites (error `limite` con `mensaje` claro): **4** canciones por invitado en cola a la vez, **40** en total; `encolar` como mucho 1 cada 3 s por miembro; `control` 1 cada **2 s** por miembro; `saltar` se ignora si `qid` ≠ `sonando` (salto atrasado). Duplicados: `error` `duplicada` si el `videoId` ya está en cola o es el que suena. Con `saltar_invitados: false`, `saltar` de un invitado da `no-autorizado` (pausa sigue libre).
+
+Al **salir**, las canciones del invitado se quedan; al ser **expulsado**, se quitan.
+
+### Servidor → cliente (fiesta)
+
+| `tipo` | Campos |
+|---|---|
+| `cola` | `sonando` (`qid` o `null`), `items`: [`qid`, `videoId`, `titulo`, `artista`, `duracion`, `id`, `nombre`] en orden |
+| `control` | `accion`, `qid`, `id`, `nombre` (solo al anfitrión: la ejecuta) |
+| `aviso` | `texto` (p. ej. «Ana saltó la canción») |
+| `ajustes` | `saltar_invitados` |
+
+`bienvenida` añade `cola` (como el mensaje `cola`) y `ajustes`.
+
+### Anfitrión ↔ extensión (bridge.py, 127.0.0.1:38917)
+
+- La respuesta del POST de la extensión puede llevar la orden `{"cmd": "play", "videoId": "<11>", "qid": <n>}` (se reenvía hasta que el estado de la extensión muestre ese `videoId`, máx. 8 s; si no arranca, el anfitrión manda `siguiente` con el siguiente y avisa «No se pudo poner {titulo}»).
+- El estado de la extensión incluye `version` (`"1.2"`) y `videoId` actual. Sin POST en 10 s: «Reproductor: sin extensión».
+- La extensión valida el `videoId` con la misma regex y navega con `ytmusic-app.navigate({watchEndpoint:{videoId}})`; respaldo `location.assign("/watch?v=" + id)`. Nunca usa una URL recibida.
+
+### Fin de canción (anfitrión)
+
+Con `posicion ≥ duracion − 1,5 s` (o cambio de `videoId` que no pedimos) y cola no vacía: `play` de la cabeza y `siguiente{qid}`. Una sola vez por `videoId`. Cola vacía: sigue el autoplay de YouTube Music. Anuncio: no cuenta como fin.
 
 ## Ejemplo
 
