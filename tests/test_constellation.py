@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Signal  # noqa: E402
 from PySide6.QtGui import QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from brillomusical import constellation, quality  # noqa: E402
+from brillomusical import constellation, kinetic, quality  # noqa: E402
 
 
 class Settings(dict):
@@ -122,6 +122,32 @@ class TestConstellationPaint(unittest.TestCase):
         self.assertEqual(self.win.style, "kinetic")
         self.assertIsNotNone(self.win.loco_tr)
         self.assertEqual(len(calls), 2)  # la instantánea del estilo que se va no lleva su propia capa
+
+    def test_todos_los_estilos_en_alta_y_ligera(self):
+        for setting in ("high", "light"):
+            for style in kinetic.STYLES:
+                win = constellation.LyricsWindow(Settings(help_shown=True), Frames(), quality.Governor(setting))
+                win.resize(1280, 720)
+                win.set_lyrics("", MODEL)
+                win._apply_style(style)
+                blooms = []
+                draw_bloom = win.finish.draw_bloom
+                win.finish.draw_bloom = lambda *a, _d=draw_bloom, **k: (blooms.append(1), _d(*a, **k))
+                for pos in (0.1, 0.5, 1.2, 2.5, 3.5, 8.0, 14.2):
+                    win.set_snapshot(snap(pos))
+                    win.render(self.pm)
+                    win.trans_t0 -= 10  # la transición de estrofa ya terminó: las etiquetas están a la vista
+                    win.render(self.pm)
+                glows = setting == "high" and style != "ribbon"  # Cinta va sobre papel claro: sombra, no luz
+                self.assertEqual(bool(blooms), glows, (setting, style))
+                if setting == "high":
+                    n, t0 = 30, time.perf_counter()
+                    for i in range(n):
+                        win.set_snapshot(snap(0.5 + 3.5 * i / n))
+                        win.render(self.pm)
+                    ms = (time.perf_counter() - t0) / n * 1000
+                    print(f"\n{style}: {ms:.2f} ms/fotograma (offscreen, 1280×720)")
+                    self.assertLess(ms, 6, style)  # Nueva York ya rondaba 3,8 ms antes del acabado (que suma ~0,3)
 
     def test_transicion_sin_guardar(self):
         settings = self.win.settings

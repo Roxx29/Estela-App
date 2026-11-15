@@ -146,11 +146,12 @@ class Backdrop:
             out.append(part)
         return out
 
-    def draw(self, p, w, h, push=0.0, live=True):
+    def draw(self, p, w, h, push=0.0, live=True, shift=(0.0, 0.0)):
         """Vuelca el fondo (portada + estrellas) en el painter.
 
         push: empujón de cámara del viaje 0..1. live: la ventana está animando; si no (pausa),
         los modos animados se quedan quietos en vez de avanzar a saltos con cada repintado suelto.
+        shift: deriva en px (paralaje); el fondo se amplía lo justo para que no asome el borde.
         """
         now = time.monotonic()
         if (w, h) != self.size:
@@ -165,10 +166,10 @@ class Backdrop:
         if key != self.cache_key or self.cache is None:
             self._compose(w, h, now, beat_env)
             self.cache_key, self.last_compose = key, now
-        scale = 1 + 0.04 * push
+        scale = 1 + 0.04 * push + 2 * max(abs(shift[0]) / w, abs(shift[1]) / h)
         if self.mode == "beat":
             scale *= 1 + 0.025 * beat_env + 0.01 * self.energy
-        target = QRectF(w * (1 - scale) / 2, h * (1 - scale) / 2, w * scale, h * scale)
+        target = QRectF(w * (1 - scale) / 2 + shift[0], h * (1 - scale) / 2 + shift[1], w * scale, h * scale)
         p.drawPixmap(target, self.cache, QRectF(self.cache.rect()))
         if self.mode == "beat" and self.tex is not None:
             # compuesto 0,2 más claro; esta capa lo oscurece y el golpe la aclara (sin recomponer cada fotograma)

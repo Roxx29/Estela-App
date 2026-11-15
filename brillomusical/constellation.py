@@ -101,6 +101,7 @@ class LyricsWindow(QWidget):
             self.nyc_bg = "asphalt"
         self.nyc_cache, self.nyc_words, self.gray = None, {}, (None, None)
         self.finish = finish.Finish()  # grano, viñeta y resplandor comunes a todos los estilos
+        self.bloom_k, self.par, self.rib_shadow = 0.0, (0.0, 0.0), None  # resplandor del fotograma, deriva del fondo
         self.nyc_plates, self.nyc_sky, self.nyc_prev = {}, None, None
         self.wheel = wheel.Wheel()
         self.panels = panels.Panels()
@@ -711,6 +712,12 @@ class LyricsWindow(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)  # halo, nebulosa y etiquetas escaladas o en posición decimal
+        # resplandor de la palabra que suena: late con el golpe; en Ligera no hay
+        self.bloom_k = 0.0 if self.quality.light else 0.35 + 0.25 * effects.env(now - self.beat_t, 0.04, 0.22)
+        if self.quality.light:
+            self.par = (0.0, 0.0)
+        elif self.animating:  # en pausa el fondo se queda donde estaba
+            self.par = finish.drift(now)
         if self.animating:
             self._loco_check(now)
             if self.loco_next:
@@ -763,7 +770,7 @@ class LyricsWindow(QWidget):
         if pulse:
             self._pulse(p, now, w, h)
         else:
-            self.backdrop.draw(p, w, h, push=push, live=self.animating)
+            self.backdrop.draw(p, w, h, push=push, live=self.animating, shift=self.par)  # el fondo deriva: profundidad
         snap = self.snap
         pos = self.position() if snap else 0.0
         playing_song = bool(snap) and not snap["ad"]
@@ -933,6 +940,9 @@ class LyricsWindow(QWidget):
         # la cinta aparece cuando se va el rótulo (si se entra a mitad de canción, ya está)
         fade = min(1.0, max(0.0, (pos - ribbon.CARD_END) / 0.4)) if pos < ribbon.CARD_END + 0.4 else 1.0
         p.setOpacity(fade)
+        if not light:  # sombra suave bajo la cinta: la despega del papel (sobre claro no vale un resplandor)
+            sh = self._ribbon_shadow(tr, w, h, px)
+            p.drawPixmap(QRectF(0, 0.012 * h, w, h), sh, QRectF(sh.rect()))
         lo, hi = m_now - anchor, (m_now + length - anchor) if fade > 0 else -1e18  # bajo el rótulo, nada
         for i in range(max(0, bisect.bisect_right(offs, lo) - 1), len(offs)):
             if offs[i] > hi:
@@ -963,6 +973,22 @@ class LyricsWindow(QWidget):
         if not self.lines and self.status:
             self._message(p, self.status, y=0.86, alpha=0.5, size=0.022 * h, rgb=ribbon.INK)
         self._ribbon_card(p, pos, w, h, title, snap["artist"])
+
+    def _ribbon_shadow(self, tr, w, h, px):
+        """Sombra de la cinta: su curva en trazo ancho, pintada una vez a 1/8 (al ampliarla queda difuminada)."""
+        if not self.rib_shadow or self.rib_shadow[0] != (w, h):
+            pm = QPixmap(max(1, w // 8), max(1, h // 8))
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing)
+            q.scale(pm.width() / w, pm.height() / h)
+            path = QPainterPath(QPointF(*tr[1][0][:2]))
+            for x, y, _ in tr[1][1:]:
+                path.lineTo(x, y)
+            q.strokePath(path, QPen(QColor(0, 0, 0, 30), 0.9 * px, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            q.end()
+            self.rib_shadow = ((w, h), pm)
+        return self.rib_shadow[1]
 
     def _chevrons(self, p, w, y, bh, pos, shift, alpha=1.0):
         """Franja de flechas ››› de alto bh que avanza una flecha cada 0,4 s."""
@@ -1606,6 +1632,8 @@ class LyricsWindow(QWidget):
                 p.setOpacity(0.55 * alpha)
                 p.drawPixmap(box, pm, QRectF(pm.rect()))
             else:
+                if self.bloom_k:  # la que suena, con la luz de la portada sobre la placa negra
+                    self.finish.draw_bloom(p, pm, box, tuple(self.rgb), 0.8 * alpha * self.bloom_k)
                 p.setOpacity(0.55 * alpha)
                 p.drawPixmap(box, pm, QRectF(pm.rect()))
                 fill = 1.0 if i == 0 or dur <= 0 else min(1.0, max(0.0, t / dur))
@@ -1757,6 +1785,7 @@ class LyricsWindow(QWidget):
         end = self.lines[idx + 1][0] if idx + 1 < len(self.lines) else start + 6
         light = self.quality.light
         sung_rgb = tuple(round(c + (255 - c) * 0.55) for c in self._pulse_color(-1e9).getRgb()[:3])  # tono sobre tono
+        glow_rgb = color.mix(tuple(self.rgb), WHITE, 0.5)
         fit = (idx, w, h)
         px = self.kin.get(fit) or KIN_SIZE * h
         for _ in range(5):  # como mucho 3 filas: si no caben, letra más pequeña (se calcula una vez por línea)
@@ -1788,6 +1817,8 @@ class LyricsWindow(QWidget):
                 cx, cy = x + widths[i] / 2, top + r * lh + lh / 2 + dy * px
                 target = QRectF(cx - pw / 2, cy - ph / 2, pw, ph)
                 p.setOpacity(min(1.0, alpha * (kinetic.PENDING_ALPHA if fill is not None else 1.0)))
+                if self.bloom_k and 0 <= tw < we - times[i]:
+                    self.finish.draw_bloom(p, pm, target, glow_rgb, min(1.0, alpha) * self.bloom_k)
                 p.drawPixmap(target, pm, QRectF(pm.rect()))
                 if fill:  # barrido: la parte ya cantada encima, a plena luz
                     p.save()
@@ -1802,7 +1833,7 @@ class LyricsWindow(QWidget):
             pm = self._text_pixmap(prev, 0.45 * px, True, (255, 255, 255), False, "heavy")
             pw, ph = pm.width() / dpr, pm.height() / dpr
             f = min(1.0, KIN_W * w / pw)
-            p.setOpacity(0.45 * min(1.0, max(0.0, line_age / kinetic.LINE_IN)))
+            p.setOpacity(0.25 * min(1.0, max(0.0, line_age / kinetic.LINE_IN)))
             p.drawPixmap(QRectF(KIN_X * w, top - ph * f - 0.1 * px, pw * f, ph * f), pm, QRectF(pm.rect()))
         p.setOpacity(1.0)
 
@@ -2002,6 +2033,8 @@ class LyricsWindow(QWidget):
         y = pt.y() + r - 2 if below else pt.y() - r + 2 - ph
         x = pt.x() - pw / 2
         alpha = min(1.0, it["alpha"] * fade)
+        if current and live and self.bloom_k:  # luz real alrededor de la palabra que suena
+            self.finish.draw_bloom(p, pm, QRectF(x, y, pw, ph), rgb, alpha * self.bloom_k)
         fill = 1.0
         if current and live and it.get("dur", 0) > 0:
             fill = max(0.0, min(1.0, it["age"] / it["dur"]))

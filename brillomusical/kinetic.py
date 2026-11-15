@@ -10,7 +10,7 @@ STYLE_NAMES = {"constellation": "Constelación", "kinetic": "Latido", "ribbon": 
 # dos efectos por ambiente; cada línea elige uno con su semilla
 EFFECTS = {"calm": ("rise", "sweep"), "normal": ("pop", "wave"), "intense": ("zoom", "fall")}
 LINE_IN = 0.25  # entrada de la línea
-PENDING_ALPHA = 0.45
+PENDING_ALPHA = 0.35
 
 
 # "auto": el estilo lo decide el género; "loco": salta entre todos según la música (loco.py)
