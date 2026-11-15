@@ -16,8 +16,8 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QFontInfo, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
-from . import (backdrop, color, cover, effects, history, kinetic, layout, loco, lyrics, media, nyc, panels, quality,
-               ribbon, transitions, wheel, ytm)
+from . import (backdrop, color, cover, effects, finish, history, kinetic, layout, loco, lyrics, media, neon, nyc, panels,
+               quality, ribbon, transitions, wheel, ytm)
 from .color import FALLBACK
 
 # tamaños en fracción de la altura de la ventana: (estrella, texto)
@@ -99,7 +99,8 @@ class LyricsWindow(QWidget):
         self.nyc_bg = settings.value("nyc_bg", "asphalt")
         if self.nyc_bg not in nyc.BGS:
             self.nyc_bg = "asphalt"
-        self.nyc_cache, self.nyc_words, self.grain, self.vignette, self.gray = None, {}, None, None, (None, None)
+        self.nyc_cache, self.nyc_words, self.gray = None, {}, (None, None)
+        self.finish = finish.Finish()  # grano, viñeta y resplandor comunes a todos los estilos
         self.nyc_plates, self.nyc_sky, self.nyc_prev = {}, None, None
         self.wheel = wheel.Wheel()
         self.panels = panels.Panels()
@@ -718,6 +719,9 @@ class LyricsWindow(QWidget):
         if self.loco_tr:
             self._loco_draw(p, now)
         w = self.width()
+        # acabado: una vez por fotograma, encima del estilo (y de la instantánea de Loco) y debajo de avisos y paneles
+        self.finish.draw(p, w, self.height(), now, effects.env(now - self.beat_t, 0.04, 0.22), self.quality.light,
+                         paper=self.style == "ribbon")
         if now - self.toast_t < self.toast_secs and self.wheel.open == 0:  # aviso (con la rueda, su etiqueta) en una pastilla oscura (legible sobre portadas claras)
             pm = self._text_pixmap(self.toast_text, 13, False, (255, 255, 255), False)
             tw, th = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
@@ -1470,27 +1474,6 @@ class LyricsWindow(QWidget):
                         for j in (0, 1):
                             wn = wins[(int(t * 1000) * 2654435761 + j * 40503) % len(wins)]
                             p.fillRect(QRectF(*wn), QColor(255, 214, 120, round(220 * (1 - age / 1.5))))
-        if not light:  # grano de película, cambia a 12 fps
-            if self.grain is None:
-                rnd = random.Random(7)
-                g = QImage(128, 128, QImage.Format_ARGB32)
-                for yy in range(128):
-                    for xx in range(128):
-                        v = rnd.randint(0, 255)
-                        g.setPixelColor(xx, yy, QColor(v, v, v, 8))
-                self.grain = QPixmap.fromImage(g)
-            f = int(now * 12)
-            p.drawTiledPixmap(QRectF(self.rect()), self.grain, offset=QPointF((f * 37) % 128, (f * 71) % 128))
-            if self.vignette is None or self.vignette.size() != self.size():
-                self.vignette = QPixmap(self.size())
-                self.vignette.fill(Qt.transparent)
-                q = QPainter(self.vignette)
-                grad = QRadialGradient(QPointF(w / 2, h / 2), math.hypot(w, h) / 2)
-                grad.setColorAt(0.55, QColor(0, 0, 0, 0))
-                grad.setColorAt(1, QColor(0, 0, 0, 90))
-                q.fillRect(self.vignette.rect(), grad)
-                q.end()
-            p.drawPixmap(0, 0, self.vignette)
 
     def _nyc_word(self, text, px):
         """Palabra blanca sin sombra en caché (se apaga a gris con opacidad, no con otra imagen)."""

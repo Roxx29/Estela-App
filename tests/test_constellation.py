@@ -109,6 +109,20 @@ class TestConstellationPaint(unittest.TestCase):
         print(f"\nconstelación: {ms:.2f} ms/fotograma (offscreen, 1280×720)")
         self.assertLess(ms, 4)  # presupuesto: < 4 ms por fotograma (aquí ~1 ms: margen para CI y equipos lentos)
 
+    def test_loco_sin_capa_doble(self):
+        calls = []
+        draw = self.win.finish.draw
+        self.win.finish.draw = lambda *a, **k: (calls.append(1), draw(*a, **k))
+        self.paint(0.5)
+        self.assertEqual(len(calls), 1)
+        self.win.set_snapshot(snap(0.6))
+        self.win.style_setting, self.win.animating = "loco", True
+        self.win.loco_next = ("kinetic", "iris", "stanza")  # cambio de estilo en este fotograma: instantánea + nuevo
+        self.win.render(self.pm)
+        self.assertEqual(self.win.style, "kinetic")
+        self.assertIsNotNone(self.win.loco_tr)
+        self.assertEqual(len(calls), 2)  # la instantánea del estilo que se va no lleva su propia capa
+
     def test_transicion_sin_guardar(self):
         settings = self.win.settings
         self.win.set_transition("rain", persist=False)  # invitado de una sala: la del anfitrión, sin guardarla
