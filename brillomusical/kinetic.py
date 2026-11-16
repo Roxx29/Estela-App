@@ -5,8 +5,10 @@ saltos y desfase no dan tirones. Los desplazamientos van en "em" (fracción del 
 """
 import math
 
-STYLES = ("constellation", "kinetic", "ribbon", "nyc")  # "ribbon" con ribbon.py, "nyc" con nyc.py
-STYLE_NAMES = {"constellation": "Constelación", "kinetic": "Latido", "ribbon": "Cinta", "nyc": "Nueva York"}
+# "ribbon" con ribbon.py, "nyc" con nyc.py, "neon" con neon.py
+STYLES = ("constellation", "kinetic", "ribbon", "nyc", "neon")
+STYLE_NAMES = {"constellation": "Constelación", "kinetic": "Latido", "ribbon": "Cinta", "nyc": "Nueva York",
+               "neon": "Neón"}
 # dos efectos por ambiente; cada línea elige uno con su semilla
 EFFECTS = {"calm": ("rise", "sweep"), "normal": ("pop", "wave"), "intense": ("zoom", "fall")}
 LINE_IN = 0.25  # entrada de la línea
@@ -16,11 +18,11 @@ PENDING_ALPHA = 0.35
 # "auto": el estilo lo decide el género; "loco": salta entre todos según la música (loco.py)
 SETTINGS = ("auto",) + STYLES + ("loco",)
 SETTING_NAMES = {"auto": "Automático (según el género)", **STYLE_NAMES, "loco": "Loco (cambia con la música)"}
-# géneros de iTunes (tienda de EE. UU., en inglés) → estilo; en orden: "hip-hop" antes que "pop"
+# géneros de iTunes (tienda de EE. UU., en inglés) → estilo; en orden: "hip-hop" y "synth" antes que "pop"
 GENRES = (("nyc", ("hip-hop", "rap")),
           ("ribbon", ("r&b", "soul", "jazz", "alternative", "indie", "lo-fi", "funk", "blues")),
-          ("kinetic", ("electronic", "dance", "house", "edm", "pop", "latin", "urbano", "reggaeton", "rock", "metal",
-                       "punk")),
+          ("neon", ("electronic", "dance", "house", "edm", "synth", "disco", "techno", "trance")),
+          ("kinetic", ("pop", "latin", "urbano", "reggaeton", "rock", "metal", "punk")),
           ("constellation", ("classical", "ambient", "acoustic", "singer/songwriter", "soundtrack", "new age",
                              "country", "folk", "regional", "christian", "easy listening", "vocal")))
 

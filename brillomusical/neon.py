@@ -22,7 +22,7 @@ def _out_cubic(t):
 def tube(rgb):
     """Color del tubo: el de la portada, forzado a vivo y claro (una portada gris no da un neón muerto)."""
     h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in rgb))
-    r, g, b = colorsys.hls_to_rgb(h, min(max(l, 0.56), 0.7), max(s, 0.72))
+    r, g, b = colorsys.hls_to_rgb(h, min(max(l, 0.56), 0.64), max(s, 0.88))
     return round(r * 255), round(g * 255), round(b * 255)
 
 

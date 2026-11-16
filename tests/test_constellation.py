@@ -138,7 +138,8 @@ class TestConstellationPaint(unittest.TestCase):
                     win.render(self.pm)
                     win.trans_t0 -= 10  # la transición de estrofa ya terminó: las etiquetas están a la vista
                     win.render(self.pm)
-                glows = setting == "high" and style != "ribbon"  # Cinta va sobre papel claro: sombra, no luz
+                # Cinta va sobre papel claro: sombra, no luz. Neón conserva el halo corto del tubo también en Ligera
+                glows = style == "neon" or (setting == "high" and style != "ribbon")
                 self.assertEqual(bool(blooms), glows, (setting, style))
                 if setting == "high":
                     n, t0 = 30, time.perf_counter()
@@ -148,6 +149,35 @@ class TestConstellationPaint(unittest.TestCase):
                     ms = (time.perf_counter() - t0) / n * 1000
                     print(f"\n{style}: {ms:.2f} ms/fotograma (offscreen, 1280×720)")
                     self.assertLess(ms, 6, style)  # Nueva York ya rondaba 3,8 ms antes del acabado (que suma ~0,3)
+
+    def test_neon_casos_limite(self):
+        win = self.win
+        win._apply_style("neon")
+        self.paint(0.5)
+        self.assertTrue(win.neon_rects)
+        win.reserve_right(320)
+        for pos in (0.5, 1.2, 3.5, 4.4):
+            self.paint(pos)
+            self.assertTrue(win.neon_rects, pos)
+            self.assertTrue(all(r.right() <= 1280 - 320 and r.left() >= 0 for r in win.neon_rects), pos)
+        for pos in (4.7, 8.0, 12.5):  # fin de estrofa (línea vacía) e instrumental: sin letrero
+            self.paint(pos)
+            self.assertEqual(win.neon_rects, [])
+        win.drop_t = time.monotonic()  # drop: apagón y sobrebrillo
+        self.paint(1.2)
+        win.set_snapshot(dict(snap(1.0), ad=True))  # anuncio
+        win.render(self.pm)
+        win.set_lyrics("Sin letra", [])  # sin letra
+        self.paint(1.0)
+        self.assertEqual(win.neon_rects, [])
+        win.set_lyrics("", [(0.0, "una sola"), (2.0, "letra por líneas sin tiempos por palabra que es bastante larga"),
+                            (4.0, "x")])
+        for pos in (0.1, 1.0, 2.5, 4.5, 30.0):
+            self.paint(pos)
+        self.assertEqual(len(win.neon_rects), 1)
+        win.resize(480, 270)  # ventana mínima
+        self.paint(2.5)
+        self.assertTrue(all(r.right() <= 480 for r in win.neon_rects))
 
     def test_transicion_sin_guardar(self):
         settings = self.win.settings

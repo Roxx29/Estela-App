@@ -16,7 +16,7 @@ class TestLoco(unittest.TestCase):
         self.assertTrue(loco.decide("stanza", "calm", 3, 9))
 
     def test_estilo_y_transicion_sin_repetir(self):
-        styles = ("constellation", "kinetic", "ribbon", "nyc")
+        styles = ("constellation", "kinetic", "ribbon", "nyc", "neon")
         for seed in range(20):
             self.assertNotEqual(loco.next_style(styles, "nyc", seed), "nyc")
             self.assertEqual(loco.next_style(styles, "nyc", seed), loco.next_style(styles, "nyc", seed))

@@ -227,7 +227,7 @@ class Panels:
         if hovered:  # la ampliada encima de las demás, con su vista según el estilo
             it, rect = hovered
             f = max(0.0, min(1.0, (rect.width() - THUMB) / (BIG - THUMB)))
-            {"ribbon": self._vinyl, "kinetic": self._speaker}.get(ctx["style"], self._galaxy)(p, it, rect, f, now, ctx)
+            {"ribbon": self._vinyl, "kinetic": self._speaker, "neon": self._speaker}.get(ctx["style"], self._galaxy)(p, it, rect, f, now, ctx)
             self._label(p, it, rect, ctx)
         p.restore()
 

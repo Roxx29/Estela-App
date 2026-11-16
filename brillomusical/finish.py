@@ -96,6 +96,7 @@ class Finish:
         """Pinta el resplandor de `pm` alrededor de `target` (el rectángulo del texto) sumando luz."""
         if strength <= 0:
             return
+        strength = min(strength, 3.0)
         b = self.bloom(pm, rgb)
         m = BLOOM_MARGIN * target.height()
         r = target.adjusted(-m, -m, m, m)
@@ -105,7 +106,9 @@ class Finish:
         old = p.opacity()
         p.setRenderHint(QPainter.SmoothPixmapTransform)  # sin suavizado saldría a bloques
         p.setCompositionMode(QPainter.CompositionMode_Plus)
-        p.setOpacity(min(1.0, strength))
-        p.drawPixmap(r, b, QRectF(b.rect()))
+        while strength > 0:  # más de 1: otra pasada (un tubo de neón satura)
+            p.setOpacity(min(1.0, strength))
+            p.drawPixmap(r, b, QRectF(b.rect()))
+            strength -= 1
         p.setOpacity(old)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)

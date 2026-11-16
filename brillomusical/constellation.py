@@ -12,7 +12,7 @@ import time
 import zlib
 from collections import OrderedDict, deque
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QFontInfo, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
@@ -102,6 +102,7 @@ class LyricsWindow(QWidget):
         self.nyc_cache, self.nyc_words, self.gray = None, {}, (None, None)
         self.finish = finish.Finish()  # grano, viñeta y resplandor comunes a todos los estilos
         self.bloom_k, self.par, self.rib_shadow = 0.0, (0.0, 0.0), None  # resplandor del fotograma, deriva del fondo
+        self.neon_pms, self.neon_refl, self.neon_rects = {}, None, []  # Neón: palabras, lienzo del reflejo, rectángulos
         self.nyc_plates, self.nyc_sky, self.nyc_prev = {}, None, None
         self.wheel = wheel.Wheel()
         self.panels = panels.Panels()
@@ -375,6 +376,7 @@ class LyricsWindow(QWidget):
         if self.style_setting != "loco":  # en Loco se quedan: volver a Nueva York no da tirones
             self.nyc_words.clear()  # pixmaps grandes de Nueva York: fuera al cambiar de estilo
             self.nyc_sky = None
+            self.neon_pms.clear()
         # al volver a Constelación no hay transición desde una estrofa vieja
         self.shown, self.last_items, self.old_items, self.leaving_now = None, [], [], []
         self.update()
@@ -579,6 +581,7 @@ class LyricsWindow(QWidget):
         self.loco_tr = None  # la instantánea es del tamaño de antes
         self.glyphs.clear()
         self.nyc_words.clear()  # Nueva York dibuja cada palabra a 0,3 del alto
+        self.neon_pms.clear()
         self.labels.clear()  # los tamaños de letra dependen de la altura
         self.stanza_cache.clear()  # y la esquina reservada para la tarjeta
         super().resizeEvent(e)
@@ -593,10 +596,12 @@ class LyricsWindow(QWidget):
         key = (round(px), bold, kind)
         if key not in self.fonts:
             f = QFont(self.family)
-            if kind == "heavy":
+            if kind in ("heavy", "neon"):  # "neon": la misma, en trazo normal y uniforme, como un tubo
                 f = QFont("Bahnschrift")  # Windows 10 1709+; si falta, la de siempre
                 if not f.exactMatch():
                     f = QFont(self.family)
+                if kind == "neon":
+                    f.setLetterSpacing(QFont.PercentageSpacing, 104)
             elif kind == "condensed":  # Cinta: palo seco estrecho y grueso, como el del vídeo de referencia
                 f = QFont("Bahnschrift Condensed")
                 if "Bahnschrift" not in QFontInfo(f).family():
@@ -766,8 +771,10 @@ class LyricsWindow(QWidget):
             self._build_bg()
         age = now - self.trans_t0  # tiempo desde el último cambio de estrofa
         push = transitions.push(self.trans_P, age) if self.trans_P and not light else 0.0  # Ligera: sin ampliar el fondo
-        pulse = self.style == "kinetic"  # Latido: color liso de la portada que late, sin estrellas
-        if pulse:
+        pulse = self.style in ("kinetic", "neon")  # Latido y Neón: fondo propio, sin estrellas ni portada difuminada
+        if self.style == "neon":
+            self._neon_bg(p, now, w, h)
+        elif pulse:
             self._pulse(p, now, w, h)
         else:
             self.backdrop.draw(p, w, h, push=push, live=self.animating, shift=self.par)  # el fondo deriva: profundidad
@@ -801,6 +808,9 @@ class LyricsWindow(QWidget):
             return self._message(p, "Anuncio · la música vuelve enseguida")
         if self.style == "kinetic" and self.lines:
             return self._kinetic(p, pos, now, w, h, gap, hero)
+        self.neon_rects = []
+        if self.style == "neon" and self.lines:
+            return self._neon(p, pos, now, w, h, gap, hero)
         if not self.lines:
             self._leaving(p, self.trans_P, age)  # la última estrofa termina de irse
             if hero:  # pie discreto del grupo carátula + textos + barra
@@ -985,7 +995,7 @@ class LyricsWindow(QWidget):
             path = QPainterPath(QPointF(*tr[1][0][:2]))
             for x, y, _ in tr[1][1:]:
                 path.lineTo(x, y)
-            q.strokePath(path, QPen(QColor(0, 0, 0, 30), 0.9 * px, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            q.strokePath(path, QPen(QColor(0, 0, 0, 22), 0.9 * px, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             q.end()
             self.rib_shadow = ((w, h), pm)
         return self.rib_shadow[1]
@@ -1835,6 +1845,151 @@ class LyricsWindow(QWidget):
             f = min(1.0, KIN_W * w / pw)
             p.setOpacity(0.25 * min(1.0, max(0.0, line_age / kinetic.LINE_IN)))
             p.drawPixmap(QRectF(KIN_X * w, top - ph * f - 0.1 * px, pw * f, ph * f), pm, QRectF(pm.rect()))
+        p.setOpacity(1.0)
+
+    def _neon_pm(self, text, px, rgb):
+        """Palabra de Neón sin sombra, en caché: el tubo (color) y su núcleo (casi blanco) son dos imágenes."""
+        key = (text, round(px), rgb, self.devicePixelRatioF())
+        pm = self.neon_pms.get(key)
+        if pm is None:
+            font = self._font(px, False, "neon")
+            fm = QFontMetricsF(font)
+            pad, dpr = 4, key[3]
+            pm = QPixmap(round((fm.horizontalAdvance(text) + 2 * pad) * dpr), round((fm.height() + 2 * pad) * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.TextAntialiasing)
+            q.setFont(font)
+            q.setPen(QColor(*rgb))
+            q.drawText(QPointF(pad, pad + fm.ascent()), text)
+            q.end()
+            if len(self.neon_pms) > 150:
+                self.neon_pms.clear()
+            self.neon_pms[key] = pm
+        return pm
+
+    def _neon_bg(self, p, now, w, h):
+        """Neón: pared casi negra teñida de la portada, niebla de luz tras el letrero y suelo mojado bajo el horizonte."""
+        tube = neon.tube(tuple(self.rgb))
+        p.fillRect(self.rect(), QColor(*color.mix(tube, (0, 0, 0), 0.94)))
+        hy = neon.HORIZON * h
+        if not self.quality.light:  # la niebla late con el golpe
+            halo = self._halo(tube)
+            cx = (w - self.reserved) / 2
+            p.setOpacity(0.16 + 0.10 * effects.env(now - self.beat_t, 0.04, 0.26))
+            p.drawPixmap(QRectF(cx - 0.55 * w, hy - 0.62 * h, 1.1 * w, 0.9 * h), halo, QRectF(halo.rect()))
+            p.setOpacity(1.0)
+        floor = QLinearGradient(0, hy, 0, h)  # el suelo: un brillo junto al horizonte que se pierde hacia delante
+        floor.setColorAt(0, QColor(*tube, 26))
+        floor.setColorAt(0.5, QColor(0, 0, 0, 90))
+        floor.setColorAt(1, QColor(0, 0, 0, 150))
+        p.fillRect(QRectF(0, hy, w, h - hy), floor)
+        p.fillRect(QRectF(0, hy, w, 1), QColor(*tube, 64))
+
+    def _neon(self, p, pos, now, w, h, gap, hero):
+        """Neón: la línea que suena, centrada sobre el horizonte; cada palabra se enciende al cantarse y se refleja."""
+        idx = self.line_index(pos)
+        words = [x.upper() for x in lyrics.words(self.lines[idx][1])] if idx >= 0 else []
+        line = self.model[idx] if 0 <= idx < len(self.model) else None
+        tube = neon.tube(self._voice(line["agent"]) if line else tuple(self.rgb))
+        if gap or not words:
+            if not hero:
+                self._message(p, "♪", rgb=tube)
+            return
+        if layout.stanza_of(self.groups, idx) in self.chorus:  # estribillo: segundo color
+            tube = neon.accent(tube)
+        core = color.mix(WHITE, tube, 0.15)
+        light = self.quality.light
+        start = self.lines[idx][0]
+        end = self.lines[idx + 1][0] if idx + 1 < len(self.lines) else start + 6
+        times = lyrics.word_times(self.lines, idx)
+        bgs = [x[3] for x in line["words"]] if line and len(line["words"]) == len(words) else [False] * len(words)
+        avail = w - self.reserved
+        fit = ("neon", idx, w, h, self.reserved)
+        px = self.kin.get(fit) or neon.SIZE * h
+        for _ in range(8):  # como mucho 2 filas: si no caben, letra más pequeña (se calcula una vez por línea)
+            pms = [self._neon_pm(x, px, tube) for x in words]
+            dpr = pms[0].devicePixelRatio()
+            widths = [pm.width() / dpr - 8 for pm in pms]  # sin el margen de 4 px de cada lado
+            space = 0.30 * px
+            rows = kinetic.wrap(widths, space, 0.84 * avail)
+            if fit in self.kin or (len(rows) <= 2 and max(widths) <= 0.84 * avail) or px < 0.04 * h:
+                break
+            px *= 0.85
+        self.kin[fit] = px
+        lh, hy = 1.12 * px, neon.HORIZON * h
+        top = hy - 0.05 * h - lh * len(rows)
+        beat = 0.0 if light else effects.env(now - self.beat_t, 0.04, 0.22)
+        dk = neon.drop(now - self.drop_t)
+        stut = neon.stutters(times)
+        seed = zlib.crc32(f"{self.snap['title']}|{idx}".encode())
+        draws = []  # (palabra, rectángulo, encendido del tubo, encendido del halo, entrada)
+        for r, row in enumerate(rows):
+            x = (avail - sum(widths[i] for i in row) - space * (len(row) - 1)) / 2
+            for i in row:
+                we = times[i + 1] if i + 1 < len(times) else end
+                tw, dur = pos - times[i], min(max(0.0, we - times[i]), 1.5)
+                lit = max(0.0, neon.brightness(tw, dur, seed + i, stut[i]) * dk - neon.OFF) / (1 - neon.OFF)
+                lit_h = max(0.0, neon.brightness(tw - 0.03, dur, seed + i, stut[i]) * dk - neon.OFF) / (1 - neon.OFF)
+                if bgs[i]:  # coros: a media luz
+                    lit, lit_h = 0.6 * lit, 0.5 * lit_h
+                ph = pms[i].height() / dpr
+                enter = min(1.0, max(0.0, (pos - start - 0.03 * i) / kinetic.LINE_IN))  # tubos apagados, escalonados
+                draws.append((i, QRectF(x - 4, top + r * lh + (lh - ph) / 2, widths[i] + 8, ph), lit, lit_h, enter))
+                x += widths[i] + space
+        self.neon_rects = [d[1] for d in draws]
+        whites = {i: self._neon_pm(words[i], px, core) for i, _, lit, _, _ in draws if lit > 0.02}
+        if not light and h - hy > 8:  # reflejo: el letrero volteado en un lienzo a 1/4, por franjas que ondulan
+            rh = int(min(h - hy, 0.30 * h))
+            size = QSize(max(1, w // 2), rh)  # mitad de ancho; el alto entero: las franjas se copian sin escalar
+            if self.neon_refl is None or self.neon_refl.size() != size:
+                self.neon_refl = QPixmap(size)
+            refl = self.neon_refl
+            refl.fill(Qt.transparent)
+            q = QPainter(refl)
+            q.setRenderHint(QPainter.SmoothPixmapTransform)
+            q.scale(size.width() / w, 1)
+            q.scale(1, -1.15)  # espejo bajo el horizonte, algo estirado
+            q.translate(0, -hy)
+            for i, rect, lit, _, _ in draws:
+                if i in whites:
+                    self.finish.draw_bloom(q, pms[i], rect, tube, 1.5 * lit)
+                    q.setOpacity(min(1.0, lit) * 0.8)
+                    q.drawPixmap(rect, whites[i], QRectF(whites[i].rect()))
+                    q.setOpacity(1.0)
+            q.resetTransform()
+            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)  # se pierde hacia delante
+            fade = QLinearGradient(0, 0, 0, size.height())
+            fade.setColorAt(0, QColor(0, 0, 0, 255))
+            fade.setColorAt(1, QColor(0, 0, 0, 0))
+            q.fillRect(refl.rect(), fade)
+            q.end()
+            p.setOpacity(0.5)
+            for y in range(0, rh, 3):  # franjas de 3 px
+                dx = neon.ripple(y, pos, beat) * (0.3 + 0.7 * y / rh)  # más agitado cuanto más lejos
+                p.drawPixmap(QRectF(dx, hy + y, w, 3), refl, QRectF(0, y, size.width(), 3))
+            p.setOpacity(1.0)
+        for i, rect, _, lit_h, _ in draws:  # halos: corto e intenso; en Alta, además uno largo y suave
+            g = lit_h ** 1.5 * (1 + 0.25 * beat)  # una palabra ya cantada pierde halo antes que tubo
+            if g > 0.01:
+                self.finish.draw_bloom(p, pms[i], rect, tube, 1.8 * g, 1 + 0.08 * beat)
+                if not light:
+                    self.finish.draw_bloom(p, pms[i], rect, tube, 0.7 * g, 1.8 * (1 + 0.08 * beat))
+        for i, rect, lit, _, enter in draws:  # tubos: el color (tenue si está apagado) y encima el núcleo casi blanco
+            off = neon.OFF * enter
+            p.setOpacity(off + (1 - off) * min(1.0, 2 * lit))  # el color sube enseguida; el blanco, solo a plena luz
+            p.drawPixmap(rect, pms[i], QRectF(pms[i].rect()))
+            if i in whites:
+                p.setOpacity(min(1.0, lit) ** 2)
+                p.drawPixmap(rect, whites[i], QRectF(whites[i].rect()))
+        prev = " ".join(lyrics.words(self.lines[idx - 1][1])).upper() if idx > 0 else ""
+        if prev:  # la línea anterior, pequeña encima, apagándose con un parpadeo
+            pm = self._neon_pm(prev, 0.42 * px, tube)
+            pw, ph = pm.width() / dpr, pm.height() / dpr
+            f = min(1.0, 0.84 * avail / pw)
+            p.setOpacity(neon.prev_line(pos - start) * min(1.0, dk))
+            p.drawPixmap(QRectF((avail - pw * f) / 2, top - ph * f - 0.12 * px, pw * f, ph * f), pm, QRectF(pm.rect()))
         p.setOpacity(1.0)
 
     def _start_transition(self, k, now):
