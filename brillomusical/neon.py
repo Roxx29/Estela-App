@@ -33,9 +33,12 @@ def accent(rgb):
     return round(r * 255), round(g * 255), round(b * 255)
 
 
-def stutters(starts):
-    """Qué palabras se encienden con tartamudeo: como mucho una cada GAP segundos; las demás suben suave."""
-    out, last = [], None
+def stutters(starts, last=None):
+    """Qué palabras se encienden con tartamudeo: como mucho una cada GAP segundos; las demás suben suave.
+
+    last: inicio del último tartamudeo de las líneas anteriores (el límite vale también de una línea a otra).
+    """
+    out = []
     for t in starts:
         on = last is None or t - last >= GAP - 1e-9
         out.append(on)

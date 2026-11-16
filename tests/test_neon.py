@@ -36,6 +36,8 @@ class TestNeon(unittest.TestCase):
         self.assertTrue(all(b - a >= neon.GAP - 1e-9 for a, b in zip(on, on[1:])))
         self.assertEqual(neon.stutters([]), [])
         self.assertEqual(neon.stutters([3.0]), [True])
+        # entre líneas también: la línea anterior tartamudeó en 0,9 s
+        self.assertEqual(neon.stutters([1.0, 1.5], last=0.9), [False, True])
 
     def test_drop_linea_anterior_y_ondas(self):
         self.assertEqual(neon.drop(-1), 1.0)

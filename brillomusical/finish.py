@@ -40,19 +40,22 @@ class Finish:
                         v = rnd.randint(0, 255)
                         g.setPixelColor(x, y, QColor(v, v, v, GRAIN_ALPHA))
                 self.grain = QPixmap.fromImage(g)
+            if self.grain.devicePixelRatio() != dpr:  # a los píxeles reales: con escala 125-150 % no se reescala
+                self.grain.setDevicePixelRatio(dpr)
             f = int(now * GRAIN_FPS)
             p.setOpacity(0.5 if paper else 1.0)
             p.drawTiledPixmap(QRectF(0, 0, w, h), self.grain, QPointF((f * 37) % 128, (f * 71) % 128))
-        if self.vig_key != (w, h, paper):
-            self.vig_key = (w, h, paper)
-            self.vignette = QPixmap(w, h)
+        if self.vig_key != (w, h, paper, dpr):
+            self.vig_key = (w, h, paper, dpr)
+            self.vignette = QPixmap(round(w * dpr), round(h * dpr))  # a los píxeles reales, como el grano
+            self.vignette.setDevicePixelRatio(dpr)
             self.vignette.fill(Qt.transparent)
             q = QPainter(self.vignette)
             grad = QRadialGradient(QPointF(w / 2, h / 2), math.hypot(w, h) / 2)
             grad.setColorAt(VIGNETTE_FROM, QColor(0, 0, 0, 0))
             top = (VIGNETTE_PAPER if paper else VIGNETTE) * (1 + VIGNETTE_BEAT)  # horneada con el golpe a tope
             grad.setColorAt(1, QColor(0, 0, 0, round(255 * top)))
-            q.fillRect(self.vignette.rect(), grad)
+            q.fillRect(QRectF(0, 0, w, h), grad)
             q.end()
         p.setOpacity((1 + VIGNETTE_BEAT * beat) / (1 + VIGNETTE_BEAT))
         p.drawPixmap(0, 0, self.vignette)

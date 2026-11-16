@@ -166,6 +166,9 @@ class TestConstellationPaint(unittest.TestCase):
         for pos in (4.7, 8.0, 12.5):  # fin de estrofa (línea vacía) e instrumental: sin letrero
             self.paint(pos)
             self.assertEqual(win.neon_rects, [])
+        self.assertEqual([len(s) for s in win.kin["neon_st"]], [5, 4, 3, 0, 2])  # tartamudeos de toda la canción
+        on = sorted(t for line, s in zip(win.lines, win.kin["neon_st"]) for t, f in zip(line[1].times, s) if f)
+        self.assertTrue(all(b - a >= 0.35 - 1e-9 for a, b in zip(on, on[1:])))  # también de una línea a otra
         win.drop_t = time.monotonic()  # drop: apagón y sobrebrillo
         self.paint(1.2)
         win.set_snapshot(dict(snap(1.0), ad=True))  # anuncio

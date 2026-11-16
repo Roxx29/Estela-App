@@ -51,6 +51,18 @@ class TestFinish(unittest.TestCase):
         self.assertEqual((f.vignette.width(), f.vignette.height()), (640, 360))
         p.end()
 
+    def test_escala_de_pantalla_sin_reescalar(self):
+        img = canvas(480, 270)  # 320×180 lógicos al 150 %
+        img.setDevicePixelRatio(1.5)
+        f = finish.Finish()
+        p = QPainter(img)
+        f.draw(p, 320, 180, 1.0, 0.0, False)
+        p.end()
+        # horneados a los píxeles reales: Qt los vuelca sin escalar en cada fotograma
+        self.assertEqual(f.vignette.devicePixelRatio(), 1.5)
+        self.assertEqual((f.vignette.width(), f.vignette.height()), (480, 270))
+        self.assertEqual(f.grain.devicePixelRatio(), 1.5)
+
     def test_grano_apagado_en_4k(self):
         a, _ = drawn(3840, 2160, light=False)
         b, _ = drawn(3840, 2160, light=False, grain=False)
