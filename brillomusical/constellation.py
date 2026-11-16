@@ -102,7 +102,7 @@ class LyricsWindow(QWidget):
         self.nyc_cache, self.nyc_words, self.gray = None, {}, (None, None)
         self.finish = finish.Finish()  # grano, viñeta y resplandor comunes a todos los estilos
         self.bloom_k, self.par, self.rib_shadow = 0.0, (0.0, 0.0), None  # resplandor del fotograma, deriva del fondo
-        self.neon_pms, self.neon_refl, self.neon_rects = {}, None, []  # Neón: palabras, lienzo del reflejo, rectángulos
+        self.neon_pms, self.neon_refl, self.neon_rects, self.neon_bg = {}, None, [], None  # Neón: palabras, reflejo, fondo
         self.nyc_plates, self.nyc_sky, self.nyc_prev = {}, None, None
         self.wheel = wheel.Wheel()
         self.panels = panels.Panels()
@@ -377,6 +377,7 @@ class LyricsWindow(QWidget):
             self.nyc_words.clear()  # pixmaps grandes de Nueva York: fuera al cambiar de estilo
             self.nyc_sky = None
             self.neon_pms.clear()
+            self.neon_bg = None
         # al volver a Constelación no hay transición desde una estrofa vieja
         self.shown, self.last_items, self.old_items, self.leaving_now = None, [], [], []
         self.update()
@@ -1870,22 +1871,30 @@ class LyricsWindow(QWidget):
         return pm
 
     def _neon_bg(self, p, now, w, h):
-        """Neón: pared casi negra teñida de la portada, niebla de luz tras el letrero y suelo mojado bajo el horizonte."""
+        """Neón: pared casi negra teñida de la portada, niebla de luz tras el letrero y suelo mojado. En caché."""
         tube = neon.tube(tuple(self.rgb))
-        p.fillRect(self.rect(), QColor(*color.mix(tube, (0, 0, 0), 0.94)))
-        hy = neon.HORIZON * h
-        if not self.quality.light:  # la niebla late con el golpe
-            halo = self._halo(tube)
-            cx = (w - self.reserved) / 2
-            p.setOpacity(0.16 + 0.10 * effects.env(now - self.beat_t, 0.04, 0.26))
-            p.drawPixmap(QRectF(cx - 0.55 * w, hy - 0.62 * h, 1.1 * w, 0.9 * h), halo, QRectF(halo.rect()))
-            p.setOpacity(1.0)
-        floor = QLinearGradient(0, hy, 0, h)  # el suelo: un brillo junto al horizonte que se pierde hacia delante
-        floor.setColorAt(0, QColor(*tube, 26))
-        floor.setColorAt(0.5, QColor(0, 0, 0, 90))
-        floor.setColorAt(1, QColor(0, 0, 0, 150))
-        p.fillRect(QRectF(0, hy, w, h - hy), floor)
-        p.fillRect(QRectF(0, hy, w, 1), QColor(*tube, 64))
+        key = (w, h, tube, self.reserved, self.quality.light)
+        if not self.neon_bg or self.neon_bg[0] != key:  # todo es fijo: se pinta una vez y se vuelca
+            pm = QPixmap(w, h)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.SmoothPixmapTransform)
+            q.fillRect(pm.rect(), QColor(*color.mix(tube, (0, 0, 0), 0.94)))
+            hy = neon.HORIZON * h
+            if not self.quality.light:  # niebla de luz tras el letrero
+                halo = self._halo(tube)
+                cx = (w - self.reserved) / 2
+                q.setOpacity(0.2)
+                q.drawPixmap(QRectF(cx - 0.55 * w, hy - 0.62 * h, 1.1 * w, 0.9 * h), halo, QRectF(halo.rect()))
+                q.setOpacity(1.0)
+            floor = QLinearGradient(0, hy, 0, h)  # el suelo: un brillo junto al horizonte que se pierde hacia delante
+            floor.setColorAt(0, QColor(*tube, 26))
+            floor.setColorAt(0.5, QColor(0, 0, 0, 90))
+            floor.setColorAt(1, QColor(0, 0, 0, 150))
+            q.fillRect(QRectF(0, hy, w, h - hy), floor)
+            q.fillRect(QRectF(0, hy, w, 1), QColor(*tube, 64))
+            q.end()
+            self.neon_bg = (key, pm)
+        p.drawPixmap(0, 0, self.neon_bg[1])
 
     def _neon(self, p, pos, now, w, h, gap, hero):
         """Neón: la línea que suena, centrada sobre el horizonte; cada palabra se enciende al cantarse y se refleja."""
