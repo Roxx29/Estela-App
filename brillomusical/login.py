@@ -30,9 +30,24 @@ def command(out):
             "--login", out]
 
 
+def unblock(root):
+    """Quita la marca «descargado de internet» (Zone.Identifier) a las DLL de .NET bajo `root`.
+    Con ella, .NET Framework no carga Python.Runtime.dll y la ventana de Google no se abre (zip descomprimido)."""
+    for sub in ("pythonnet", "webview"):
+        for folder, _, files in os.walk(os.path.join(root, sub)):
+            for f in files:
+                if f.lower().endswith(".dll"):
+                    try:
+                        os.remove(os.path.join(folder, f) + ":Zone.Identifier")
+                    except OSError:
+                        pass  # sin marca, o en un disco sin flujos alternativos
+
+
 def run(out):
     """Proceso hijo: 0 si acabó (con o sin sesión; sin sesión `out` queda vacío), 1 si no pudo abrir la ventana."""
     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = BROWSER_ARGS
+    if getattr(sys, "frozen", False):
+        unblock(sys._MEIPASS)
     try:
         import time
 

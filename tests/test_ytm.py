@@ -41,6 +41,23 @@ class TestLogin(unittest.TestCase):
         cmd = login.command("x.json")
         self.assertEqual(cmd[-2:], ["--login", "x.json"])
 
+    def test_quita_marca_de_internet(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            dll = os.path.join(root, "pythonnet", "runtime", "Python.Runtime.dll")
+            os.makedirs(os.path.dirname(dll))
+            open(dll, "wb").close()
+            try:
+                with open(dll + ":Zone.Identifier", "w") as f:
+                    f.write("[ZoneTransfer]\nZoneId=3\n")
+            except OSError:
+                self.skipTest("disco sin flujos alternativos")
+            login.unblock(root)
+            self.assertFalse(os.path.exists(dll + ":Zone.Identifier"))
+            self.assertTrue(os.path.exists(dll))
+
 
 class TestPlaylists(unittest.TestCase):
     def test_parse(self):
