@@ -56,5 +56,9 @@ def run(out):
         win = webview.create_window("Estela · Iniciar sesión con Google", START, width=480, height=720)
         webview.start(watch, win, gui="edgechromium", private_mode=True)  # private_mode: nada queda en WebView2
         os._exit(0)  # el hilo watch podría seguir vivo con la ventana cerrada
-    except Exception:
+    except Exception:  # el .exe no tiene consola: el error va en `out` para el registro de Estela
+        import traceback
+
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(traceback.format_exc())
         return 1

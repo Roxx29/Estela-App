@@ -333,9 +333,13 @@ class Ytm(QObject):
 
         def work():
             try:
-                code = subprocess.run(login.command(out)).returncode
+                # proceso nuevo e independiente del .exe (sin el entorno de PyInstaller del padre)
+                code = subprocess.run(login.command(out), env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}).returncode
                 with open(out, encoding="utf-8") as fh:
                     text = fh.read()
+                if code != 0:
+                    log.warning("Inicio de sesión: la ventana de Google falló (código %s)\n%s", code, text)
+                    text = None
                 self._cookies.emit(json.loads(text) if text else ([] if code == 0 else None))
             except Exception as e:
                 log.warning("Inicio de sesión: %s", e)

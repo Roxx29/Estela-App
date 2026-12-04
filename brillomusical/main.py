@@ -114,7 +114,7 @@ class Controller(QObject):
         self.ytm.logged.connect(lambda on: self.window.set_account(logged=on))
         self.ytm.playlists.connect(lambda pl: self.window.set_account(playlists=pl))
         self.ytm.login_failed.connect(lambda: self.tray.showMessage(
-            "No se pudo iniciar sesión", "Hace falta Microsoft Edge WebView2 (viene con Windows 10 y 11)."))
+            "No se pudo iniciar sesión", "No se abrió la ventana de Google. Vuelve a intentarlo; el detalle queda en el registro de Estela."))
         self.window.tab_changed.connect(lambda t: t == 1 and self.ytm.refresh_playlists())
         self.window.song.connect(self._song)
         self.window.control.connect(self._control)
