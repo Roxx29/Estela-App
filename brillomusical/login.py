@@ -48,32 +48,38 @@ def run(out):
     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = BROWSER_ARGS
     if getattr(sys, "frozen", False):
         unblock(sys._MEIPASS)
+    import traceback
+
+    state = {"done": False, "err": None}
     try:
         import time
 
         import webview
 
         def watch(win):
-            while True:
+            while not state["done"]:
                 time.sleep(1)
                 try:
                     if not (win.get_current_url() or "").startswith(DONE):
                         continue
                     cookies = cookies_to_dicts(win.get_cookies())
-                except Exception:  # la ventana se cerró a mitad de lectura
-                    return
+                except Exception:  # se reintenta; si la ventana se cierra con el error, se informa
+                    state["err"] = traceback.format_exc()
+                    with open(out, "w", encoding="utf-8") as fh:
+                        fh.write(state["err"])
+                    continue
                 if any(c["name"] == "SAPISID" for c in cookies):
                     with open(out, "w", encoding="utf-8") as fh:
                         json.dump(cookies, fh)
+                    state["done"] = True
                     win.destroy()
-                    return
 
-        win = webview.create_window("Estela · Iniciar sesión con Google", START, width=480, height=720)
+        # ESTELA_LOGIN_URL: solo para probar el .exe sin cuenta (lectura de cookies en music.youtube.com)
+        win = webview.create_window("Estela · Iniciar sesión con Google", os.environ.get("ESTELA_LOGIN_URL", START),
+                                    width=480, height=720)
         webview.start(watch, win, gui="edgechromium", private_mode=True)  # private_mode: nada queda en WebView2
-        os._exit(0)  # el hilo watch podría seguir vivo con la ventana cerrada
+        os._exit(1 if state["err"] and not state["done"] else 0)  # _exit: el hilo watch podría seguir vivo
     except Exception:  # el .exe no tiene consola: el error va en `out` para el registro de Estela
-        import traceback
-
         with open(out, "w", encoding="utf-8") as fh:
             fh.write(traceback.format_exc())
         return 1

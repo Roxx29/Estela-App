@@ -383,11 +383,15 @@ class Ytm(QObject):
         self.logging_in = False
         if cookies is None:
             self.login_failed.emit()
-        for c in cookies or []:
+            return
+        log.info("Inicio de sesión: %d cookies (SAPISID: %s)", len(cookies), any(c["name"] == "SAPISID" for c in cookies))
+        if not cookies:
+            return
+        self.store.deleteAllCookies()  # restos de antes no se mezclan con la sesión nueva
+        for c in cookies:
             self.store.setCookie(qt_cookie(c), QUrl("https://" + (c["domain"].lstrip(".") or "music.youtube.com")))
-        if cookies:
-            self.page.load(QUrl(URL))
-            self.show()
+        # setCookie es asíncrono: recargar al momento llega sin sesión. ponytail: espera fija, como la prueba que funcionó
+        QTimer.singleShot(1500, lambda: (self.page.load(QUrl(URL)), self.show()))
 
     def logout(self):
         if self.win is not None:
@@ -447,6 +451,7 @@ class Ytm(QObject):
         logged = bool((raw or {}).get("logged"))
         if logged != self.is_logged:
             self.is_logged, self.pl_ready = logged, False
+            log.info("YouTube Music integrado: %s", "con sesión" if logged else "sin sesión")
             self.win.set_logged(logged)
             self.logged.emit(logged)
             if not logged:
