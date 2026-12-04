@@ -1,0 +1,60 @@
+"""Inicio de sesión de Google para YouTube Music integrado.
+
+Google bloquea el inicio de sesión dentro de QtWebEngine. Aquí la cuenta se inicia en una ventana de WebView2
+(el motor de Edge, ya en Windows) en un proceso aparte (`Estela.exe --login archivo`, para no mezclar su bucle
+con el de Qt). Al aparecer la cookie SAPISID se guardan las cookies en `archivo`; Estela las pasa a su perfil.
+Sin Qt: este módulo lo importa también el proceso hijo.
+"""
+import json
+import os
+import sys
+
+START = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+DONE = "https://music.youtube.com"
+# sin sesiones atadas al dispositivo, que no se pueden copiar a otro navegador
+BROWSER_ARGS = "--disable-features=DeviceBoundSessions,EnableBoundSessionCredentials"
+
+
+def cookies_to_dicts(cookies):
+    """Lista de http.cookies.SimpleCookie (pywebview) -> [{name, value, domain, path, secure, httponly, expires}]."""
+    return [{"name": m.key, "value": m.value, "domain": m["domain"], "path": m["path"] or "/",
+             "secure": bool(m["secure"]), "httponly": bool(m["httponly"]), "expires": m["expires"]}
+            for c in cookies for m in c.values()]
+
+
+def command(out):
+    """Orden para lanzar el proceso hijo (el propio .exe, o run.py si se ejecuta desde el código)."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--login", out]
+    return [sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.py"),
+            "--login", out]
+
+
+def run(out):
+    """Proceso hijo: 0 si acabó (con o sin sesión; sin sesión `out` queda vacío), 1 si no pudo abrir la ventana."""
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = BROWSER_ARGS
+    try:
+        import time
+
+        import webview
+
+        def watch(win):
+            while True:
+                time.sleep(1)
+                try:
+                    if not (win.get_current_url() or "").startswith(DONE):
+                        continue
+                    cookies = cookies_to_dicts(win.get_cookies())
+                except Exception:  # la ventana se cerró a mitad de lectura
+                    return
+                if any(c["name"] == "SAPISID" for c in cookies):
+                    with open(out, "w", encoding="utf-8") as fh:
+                        json.dump(cookies, fh)
+                    win.destroy()
+                    return
+
+        win = webview.create_window("Estela · Iniciar sesión con Google", START, width=480, height=720)
+        webview.start(watch, win, gui="edgechromium", private_mode=True)  # private_mode: nada queda en WebView2
+        os._exit(0)  # el hilo watch podría seguir vivo con la ventana cerrada
+    except Exception:
+        return 1

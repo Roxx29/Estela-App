@@ -9,3 +9,4 @@ winrt-Windows.Foundation.Collections==4!10.0.28000.2705
 winrt-Windows.Media.Control==4!10.0.28000.2705
 winrt-Windows.Storage.Streams==4!10.0.28000.2705
 websockets==15.0.1
+pywebview==6.2.1  # inicio de sesión de Google en WebView2 (trae pythonnet y clr_loader)

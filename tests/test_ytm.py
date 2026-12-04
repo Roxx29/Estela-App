@@ -1,11 +1,61 @@
+import json
 import unittest
+from http.cookies import SimpleCookie
 
-from brillomusical import history, ytm
+from brillomusical import history, login, ytm
 
 
 def raw(title="Feather", pos=10.0, duration=200.0, paused=False, **kw):
     return {"title": title, "artist": "Nujabes", "album": "Modal Soul", "art": "https://x/a.jpg", "pos": pos,
             "duration": duration, "paused": paused, "rate": 1, "ad": False, "queue": [], **kw}
+
+
+def two_row(browse_id, title, sub="Playlist"):
+    return {"musicTwoRowItemRenderer": {
+        "navigationEndpoint": {"browseEndpoint": {"browseId": browse_id}},
+        "title": {"runs": [{"text": title}]}, "subtitle": {"runs": [{"text": sub}, {"text": " · 12 canciones"}]},
+        "thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "s"}, {"url": "big"}]}}}}}
+
+
+class TestLogin(unittest.TestCase):
+    def test_cookies(self):
+        sc = SimpleCookie()
+        sc["SAPISID"] = "abc"
+        sc["SAPISID"].update({"domain": ".youtube.com", "path": "/", "secure": True, "httponly": True,
+                              "expires": "Wed, 21 Oct 2037 07:28:00 GMT"})
+        sc["PREF"] = "x"
+        sc["PREF"]["domain"] = "music.youtube.com"
+        d = login.cookies_to_dicts([sc])
+        self.assertEqual(d[0], {"name": "SAPISID", "value": "abc", "domain": ".youtube.com", "path": "/", "secure": True,
+                                "httponly": True, "expires": "Wed, 21 Oct 2037 07:28:00 GMT"})
+        self.assertEqual((d[1]["path"], d[1]["secure"], d[1]["httponly"]), ("/", False, False))  # path vacío -> "/"
+        k = ytm.qt_cookie(d[0])
+        self.assertEqual((bytes(k.name()), bytes(k.value()), k.domain(), k.path()), (b"SAPISID", b"abc", ".youtube.com", "/"))
+        self.assertTrue(k.isSecure() and k.isHttpOnly())
+        self.assertEqual(k.expirationDate().date().year(), 2037)
+        k = ytm.qt_cookie(d[1])  # sin caducidad o con basura: cookie de sesión, sin romper
+        self.assertFalse(k.expirationDate().isValid())
+        self.assertFalse(ytm.qt_cookie({**d[1], "expires": "no es fecha"}).expirationDate().isValid())
+
+    def test_orden_del_hijo(self):
+        cmd = login.command("x.json")
+        self.assertEqual(cmd[-2:], ["--login", "x.json"])
+
+
+class TestPlaylists(unittest.TestCase):
+    def test_parse(self):
+        data = {"contents": {"grid": {"items": [
+            {"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "Nueva playlist"}]}}},  # botón sin VL
+            {"x": [two_row("VLPLabc", "Gym")]}, two_row("VLPLabc", "Gym"), two_row("UCartist", "Artista"),
+            {"musicResponsiveListItemRenderer": {
+                "navigationEndpoint": {"browseEndpoint": {"browseId": "VLLM"}},
+                "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Me gusta"}]}}}]}},
+        ]}}}
+        pl = ytm.parse_playlists(json.dumps(data))
+        self.assertEqual([p["id"] for p in pl], ["PLabc", "LM"])  # sin repetir y sin lo que no es playlist
+        self.assertEqual((pl[0]["title"], pl[0]["artist"], pl[0]["thumb"]), ("Gym", "Playlist · 12 canciones", "big"))
+        self.assertEqual(ytm.parse_playlists("no es json"), [])
+        self.assertEqual(ytm.parse_playlists(None), [])
 
 
 class TestYtm(unittest.TestCase):

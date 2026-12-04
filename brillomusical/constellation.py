@@ -71,7 +71,8 @@ class LyricsWindow(QWidget):
     cover_changed = Signal(str)  # C: siguiente posición de la carátula
     transition_changed = Signal(str)  # T: siguiente transición
     control = Signal(str)  # play / next / prev / back / fwd hacia YouTube Music
-    song = Signal(object)  # clic en el carrusel: (tipo, canción, índice en la cola)
+    song = Signal(object)  # clic en el carrusel: (tipo, canción, índice en la cola o id de playlist)
+    tab_changed = Signal(int)  # pestaña del panel derecho: 0 Siguientes, 1 Mis playlists, 2 Sonó antes
     open_ytm = Signal()  # rueda: abrir YouTube Music integrado
     nyc_bg_changed = Signal(str)  # B en Nueva York: siguiente fondo de ese estilo
     style_changed = Signal(str)  # L: Automático / Constelación / Latido / Cinta
@@ -108,6 +109,7 @@ class LyricsWindow(QWidget):
         self.panels = panels.Panels()
         self.history = history.History()
         self.queue, self.qthumbs, self.carousel = [], {}, []  # cola de YouTube Music integrado
+        self.playlists, self.logged = None, False  # playlists de la cuenta (None = sin cargar) y si hay sesión
         self.wheel_on = self.skip = False
         self.setMouseTracking(True)
         self.cursor_timer = QTimer(self, singleShot=True, interval=CURSOR_HIDE, timeout=self._hide_cursor)
@@ -274,13 +276,34 @@ class LyricsWindow(QWidget):
     def set_queue(self, queue):
         self.queue = queue
 
+    def set_account(self, logged=None, playlists=False):
+        """Estado de la cuenta de YouTube Music integrado para las pestañas del panel derecho."""
+        self.logged = self.logged if logged is None else logged
+        self.playlists = self.playlists if playlists is False else playlists
+
+    def _empty(self):
+        """Aviso de la pestaña si no tiene nada que mostrar."""
+        if self.panels.tab == 0:
+            return "No hay siguientes"
+        if self.panels.tab == 1:
+            if not self.logged:
+                return "Inicia sesión en la bandeja de Estela"
+            return "Cargando tus playlists…" if self.playlists is None else "Sin playlists"
+        return None
+
     def _carousel(self):
         """Lo escuchado arriba, la que suena en el medio y la cola abajo, listo para pintar."""
         items = self.history.items
         out = []
         playing = items[0] if items and self.snap and not self.snap["ad"] else None  # sin música no hay "suena ahora"
-        for kind, it, ref in history.carousel(items[1:] if playing else items, playing, self.queue):
-            thumb = it.get("thumb") if kind != "next" else self._queue_thumb(it["thumb"])
+        tab = self.panels.tab
+        if tab == 1:
+            rows = [("playlist", it, it["id"]) for it in self.playlists or []]
+        else:  # Siguientes: la que suena y la cola; Sonó antes: lo escuchado, la que suena y las siguientes
+            rows = history.carousel([] if tab == 0 else items[1:] if playing else items, playing, self.queue,
+                                    panels.MAX_ITEMS - 1 if tab == 0 else 3)
+        for kind, it, ref in rows:
+            thumb = it.get("thumb") if kind not in ("next", "playlist") else self._queue_thumb(it["thumb"])
             out.append({"title": it["title"], "artist": it["artist"], "thumb": thumb, "kind": kind,
                         "entry": (kind, it, ref)})
         self.carousel = out
@@ -516,6 +539,8 @@ class LyricsWindow(QWidget):
                 self.cycle(action)
             elif hit and hit[0] == "control":
                 self.control.emit(hit[1])
+            elif hit and hit[0] == "tab":
+                self.tab_changed.emit(hit[1])
             elif hit and hit[1] < len(self.carousel):
                 self.song.emit(self.carousel[hit[1]]["entry"])
             self._wheel_frames()
@@ -748,7 +773,7 @@ class LyricsWindow(QWidget):
         snap = self.snap
         self.panels.draw(p, self.width(), self.height(), now, {
             "playing": bool(snap) and snap["playing"], "rgb": self.rgb, "paper": self.style == "ribbon",
-            "style": self.style, "items": self._carousel(), "thumb": lambda it, side: it["thumb"],
+            "style": self.style, "items": self._carousel(), "keep": self.logged, "empty": self._empty(), "thumb": lambda it, side: it["thumb"],
             "label": lambda t, px, bold: self._text_pixmap(t, px, bold, (255, 255, 255), False),
             "beat": effects.env(now - self.beat_t, 0.04, 0.22), "light": self.quality.light})
         if self.wheel.open > 0:  # la letra se apaga un poco bajo la rueda abierta

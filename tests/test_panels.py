@@ -36,6 +36,29 @@ class TestPanels(unittest.TestCase):
         lay = panels.strip_layout(4, 0, 0.35, 900, center=0)  # sin nada arriba: no se sale por arriba
         self.assertGreaterEqual(lay[0][0] - lay[0][1] / 2, panels.STRIP_TOP - 1e-6)
 
+    def test_pestanas(self):
+        w, h = 1000, 720
+        pn = panels.Panels()
+        self.assertEqual(pn.tab, 2)  # de serie: Sonó antes
+        self.assertEqual([panels.tab_at(w - panels.STRIP_R - panels.TABS_W + 5 + i * (panels.TAB_W + panels.TAB_GAP),
+                                        panels.TAB_Y + 5, w) for i in range(3)], [0, 1, 2])
+        self.assertIsNone(panels.tab_at(w - panels.STRIP_R - panels.TABS_W + panels.TAB_W + 1, panels.TAB_Y + 5, w))  # hueco
+        self.assertIsNone(panels.tab_at(w - 5, panels.TAB_Y + 5, w))
+        self.assertIsNone(panels.tab_at(w - 100, panels.TAB_Y + panels.TAB_H + 1, w))
+        now = 1.0
+        self.assertIsNone(pn.press(w - 100, panels.TAB_Y + 5, w, h, now))  # panel oculto: no hace nada
+        pn.right = 1.0
+        self.assertEqual(pn.press(798, panels.TAB_Y + 5, w, h, now), ("tab", 1))
+        self.assertEqual(pn.tab, 1)
+        self.assertTrue(pn.hit(w - 100, panels.TAB_Y + 5, w, h))
+        # sin canciones el panel solo se ve si hay sesión (keep): así se llega a «Mis playlists»
+        pn.reset()
+        pn.near_r, pn.last = True, 0.0
+        pn.update(0.1, h, 0)
+        self.assertEqual(pn.right, 0.0)
+        pn.update(0.2, h, 0, keep=True)
+        self.assertGreater(pn.right, 0.0)
+
     def test_historial(self):
         hist = history.History(limit=3)
         for k in ("a", "b", "c", "b", "d"):

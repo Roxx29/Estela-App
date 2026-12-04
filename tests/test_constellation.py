@@ -65,6 +65,22 @@ class TestConstellationPaint(unittest.TestCase):
         self.win.set_snapshot(snap(pos))
         self.win.render(self.pm)
 
+    def test_pestanas_del_panel(self):
+        """Las tres pestañas se pintan (con y sin cosas) y «Mis playlists» ofrece las de la cuenta."""
+        self.win.set_snapshot(snap(1.0))
+        pl = [{"id": "PL1", "title": "Gym", "artist": "Playlist", "thumb": ""}]
+        for logged, playlists in ((False, None), (True, None), (True, []), (True, pl)):
+            self.win.set_account(logged=logged, playlists=playlists)
+            for tab in (0, 1, 2):
+                self.win.panels.tab, self.win.panels.right, self.win.panels.near_r = tab, 1.0, True
+                self.win.render(self.pm)
+        self.win.panels.tab = 1
+        self.win.render(self.pm)
+        self.assertEqual(self.win.carousel[0]["entry"], ("playlist", pl[0], "PL1"))
+        self.win.panels.tab = 0
+        self.win.render(self.pm)
+        self.assertTrue(all(c["kind"] != "playlist" for c in self.win.carousel))
+
     def test_duo_coros_karaoke_y_cuenta_atras(self):
         self.assertTrue(self.win.duet)
         for pos in (0.1, 0.5, 1.2, 1.7, 2.5, 3.5, 4.4, 8.0, 11.5, 12.5, 13.5, 14.2):

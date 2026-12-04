@@ -4,20 +4,25 @@ Se carga solo al abrirla (quien usa el navegador no paga su memoria). Cada 0,5 s
 por JavaScript (lo que suena, la posición y la cola) y se emite una "foto" con el mismo formato que
 media.MediaWatcher. Cerrar la ventana la oculta: la música sigue sonando.
 """
+import glob
 import hashlib
 import json
 import logging
 import os
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 
 import shiboken6
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from email.utils import parsedate_to_datetime
+from PySide6.QtCore import QDateTime, QObject, QTimer, QUrl, Signal
+from PySide6.QtNetwork import QNetworkCookie
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from . import color, lyrics
+from . import color, login, lyrics
 
 URL = "https://music.youtube.com/"
 UA = "Estela/1.0"  # solo para descargar portadas y miniaturas
@@ -73,8 +78,30 @@ READ_JS = LYRICS_JS + r"""(() => {
     pos: v ? v.currentTime : 0, duration: v && isFinite(v.duration) ? v.duration : 0,
     paused: v ? v.paused : true, rate: v ? v.playbackRate : 1,
     ad: !!document.querySelector('#movie_player.ad-showing'), queue,
+    logged: !!(window.ytcfg && ytcfg.get && ytcfg.get('LOGGED_IN')),
     volume: (p => p && p.getVolume ? p.getVolume() : null)(document.getElementById('movie_player')),
     lyrics: m ? estelaLyrics(m.title + '|' + m.artist, document.hidden || !document.hasFocus()) : ''});
+})()"""
+# Playlists de la biblioteca: InnerTube desde la propia página (misma sesión, sin navegar). runJavaScript no espera
+# promesas: la primera llamada lanza la petición y las siguientes devuelven el texto cuando ya llegó ("" mientras tanto).
+PLAYLISTS_JS = r"""(() => {
+  const s = window.__estelaPl = window.__estelaPl || {text: '', t: 0};
+  if (s.text) return s.text;
+  const c = window.ytcfg && ytcfg.get ? ytcfg : null, sid = (document.cookie.match(/(?:^|; )SAPISID=([^;]+)/) || [])[1];
+  if (!c || !c.get('LOGGED_IN') || !sid || Date.now() - s.t < 15000) return '';
+  s.t = Date.now();
+  (async () => {
+    const ts = Math.floor(Date.now() / 1000), o = location.origin;
+    const h = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${ts} ${sid} ${o}`));
+    const hex = [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('');
+    const r = await fetch('/youtubei/v1/browse?prettyPrint=false&key=' + c.get('INNERTUBE_API_KEY'), {
+      method: 'POST', credentials: 'include',
+      headers: {'Content-Type': 'application/json', 'Authorization': `SAPISIDHASH ${ts}_${hex}`, 'X-Origin': o,
+                'X-Goog-AuthUser': '0'},
+      body: JSON.stringify({context: c.get('INNERTUBE_CONTEXT'), browseId: 'FEmusic_liked_playlists'})});
+    s.text = r.ok ? await r.text() : '';
+  })().catch(() => {});
+  return '';
 })()"""
 COMMANDS = {
     "play": "(v => v && (v.paused ? v.play() : v.pause()))(document.querySelector('video'))",
@@ -97,6 +124,71 @@ log = logging.getLogger(__name__)
 
 def _volume(v):
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100 else None
+
+
+def _runs(node):
+    return "".join(r.get("text", "") for r in (node or {}).get("runs", []))
+
+
+def parse_playlists(text):
+    """Playlists de la respuesta de InnerTube (biblioteca): [{id, title, artist (detalle), thumb}]. [] si no entiende."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return []
+    out, seen = [], set()
+
+    def walk(n):
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+        elif isinstance(n, dict):
+            two, row = n.get("musicTwoRowItemRenderer"), n.get("musicResponsiveListItemRenderer")
+            if two or row:
+                add(two, row)
+            else:
+                for x in n.values():
+                    walk(x)
+
+    def add(two, row):
+        it = two or row
+        bid = ((it.get("navigationEndpoint") or {}).get("browseEndpoint") or {}).get("browseId", "")
+        if not bid.startswith("VL") or bid in seen:  # el botón «Nueva playlist» no trae VL…
+            return
+        seen.add(bid)
+        if two:
+            title, sub = _runs(two.get("title")), _runs(two.get("subtitle"))
+            thumbs = (((two.get("thumbnailRenderer") or {}).get("musicThumbnailRenderer") or {})
+                      .get("thumbnail") or {}).get("thumbnails") or []
+        else:
+            cols = [((c.get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text")) for c in
+                    row.get("flexColumns", [])] + [None, None]
+            title, sub = _runs(cols[0]), _runs(cols[1])
+            thumbs = (((row.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
+                      .get("thumbnail") or {}).get("thumbnails") or []
+        if title:
+            out.append({"id": bid[2:], "title": title, "artist": sub,
+                        "thumb": thumbs[-1].get("url", "") if thumbs else ""})
+
+    walk(data)
+    return out
+
+
+def qt_cookie(c):
+    """Cookie de login.cookies_to_dicts -> QNetworkCookie (con HttpOnly y caducidad)."""
+    k = QNetworkCookie(c["name"].encode(), c["value"].encode())
+    k.setDomain(c["domain"])
+    k.setPath(c["path"])
+    k.setSecure(c["secure"])
+    k.setHttpOnly(c["httponly"])
+    if c.get("expires"):
+        try:
+            when = int(parsedate_to_datetime(c["expires"]).timestamp())
+            if when > time.time():  # pywebview pone una fecha de 1969/0001 a las cookies de sesión
+                k.setExpirationDate(QDateTime.fromSecsSinceEpoch(when))
+        except (TypeError, ValueError, OverflowError):
+            pass  # sin caducidad: cookie de sesión
+    return k
 
 
 def parse(raw, prev, now):
@@ -130,21 +222,32 @@ def choose(ext, ytm, active="ext"):
 
 
 class Window(QWidget):
-    def __init__(self, view):
+    def __init__(self, view, on_login):
         super().__init__()
         self.setWindowTitle("Estela · YouTube Music")
         self.resize(1100, 760)
-        tip = QLabel("Google no permite iniciar sesión en navegadores integrados en apps: aquí YouTube Music funciona "
-                     "sin cuenta. Para tu Premium y tus listas, usa YouTube Music en Chrome o Edge: Estela lo "
-                     "detecta igual. Si cierras esta ventana, la música sigue sonando.")
-        tip.setWordWrap(True)
-        tip.setStyleSheet("padding: 6px 10px; background: #1b1b22; color: #ddd;")
+        self.tip = QLabel()
+        self.tip.setWordWrap(True)
+        self.tip.setStyleSheet("padding: 6px 10px; background: #1b1b22; color: #ddd;")
+        self.button = QPushButton()
+        self.button.clicked.connect(on_login)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 8, 0)
+        bar.addWidget(self.tip, 1)
+        bar.addWidget(self.button)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addWidget(tip)
+        lay.addLayout(bar)
         lay.addWidget(view)
         self.quitting = False
+        self.set_logged(False)
+
+    def set_logged(self, logged):
+        self.tip.setText(("Sesión iniciada: tus listas y tu cola están en el panel derecho de la letra. "
+                          if logged else "Inicia sesión con Google para usar tu Premium y tus listas. ")
+                         + "Si cierras esta ventana, la música sigue sonando.")
+        self.button.setText("Cerrar sesión" if logged else "Iniciar sesión con Google")
 
     def closeEvent(self, e):
         if not self.quitting:  # cerrar = ocultar: la música sigue
@@ -156,6 +259,10 @@ class Ytm(QObject):
     snapshot = Signal(object)
     queue = Signal(object)
     lyrics = Signal(str, str, str)  # (título, artista, letra de la pestaña Letra)
+    logged = Signal(bool)  # la página tiene (o ya no) una cuenta de Google
+    playlists = Signal(object)  # [{id, title, artist, thumb}] de la biblioteca
+    login_failed = Signal()  # no se pudo abrir la ventana de inicio de sesión
+    _cookies = Signal(object)  # del hilo del inicio de sesión al hilo de Qt
 
     def __init__(self, data_dir):
         super().__init__()
@@ -166,6 +273,13 @@ class Ytm(QObject):
         self.arts = {}  # url de portada -> (paleta y aspecto, fondo, carátula, art_id), calculado en un hilo
         self.last_queue = None
         self.last_lyrics = None
+        self.is_logged, self.pl_ready, self.logging_in = False, False, False
+        self._cookies.connect(self._inject)
+        for old in glob.glob(os.path.join(self.dir, "tmp*.json")):  # restos de un inicio de sesión interrumpido
+            try:
+                os.remove(old)
+            except OSError:
+                pass
         self.timer = QTimer(self, interval=POLL_MS, timeout=self._poll)
 
     def show(self):
@@ -188,7 +302,8 @@ class Ytm(QObject):
         self.page = QWebEnginePage(profile, view)
         view.setPage(self.page)
         view.load(QUrl(URL))
-        self.win = Window(view)
+        self.store = profile.cookieStore()
+        self.win = Window(view, self.toggle_login)
         self.timer.start()
 
     def quit(self):
@@ -203,6 +318,61 @@ class Ytm(QObject):
         if self.page is not None and name in COMMANDS:
             self.page.runJavaScript(COMMANDS[name].replace("{arg}", repr(arg)), 0)
 
+    def toggle_login(self):
+        self.logout() if self.is_logged else self.login()
+
+    def login(self):
+        """Ventana de Google en un proceso aparte; al volver con las cookies, se meten en el perfil de Estela."""
+        if self.logging_in:
+            return
+        if self.win is None:
+            self._create()
+        self.logging_in = True
+        fd, out = tempfile.mkstemp(suffix=".json", dir=self.dir if os.path.isdir(self.dir) else None)
+        os.close(fd)
+
+        def work():
+            try:
+                code = subprocess.run(login.command(out)).returncode
+                with open(out, encoding="utf-8") as fh:
+                    text = fh.read()
+                self._cookies.emit(json.loads(text) if text else ([] if code == 0 else None))
+            except Exception as e:
+                log.warning("Inicio de sesión: %s", e)
+                self._cookies.emit(None)
+            finally:
+                try:
+                    os.remove(out)  # las cookies no se dejan en disco fuera del perfil
+                except OSError:
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _inject(self, cookies):
+        self.logging_in = False
+        if cookies is None:
+            self.login_failed.emit()
+        for c in cookies or []:
+            self.store.setCookie(qt_cookie(c), QUrl("https://" + (c["domain"].lstrip(".") or "music.youtube.com")))
+        if cookies:
+            self.page.load(QUrl(URL))
+            self.show()
+
+    def logout(self):
+        if self.win is not None:
+            self.store.deleteAllCookies()
+            self.page.load(QUrl(URL))
+        self.pl_ready = False
+
+    def refresh_playlists(self):
+        if self.page is not None and self.is_logged:
+            self.pl_ready = False
+            self.page.runJavaScript("window.__estelaPl = null", 0)
+
+    def play_playlist(self, pid):
+        if self.page is not None and pid:
+            self.page.load(QUrl(URL + "watch?" + urllib.parse.urlencode({"list": pid})))
+
     def search(self, title, artist):
         """Busca una canción dentro de la ventana integrada (sin abrir el navegador)."""
         self.show()
@@ -211,12 +381,26 @@ class Ytm(QObject):
     def _poll(self):
         self.page.runJavaScript(READ_JS, 0, self._on_read)
 
+    def _on_playlists(self, text):
+        if text:
+            self.pl_ready = True
+            self.playlists.emit(parse_playlists(text))
+
     def _on_read(self, text):
         try:
             raw = json.loads(text) if text else None
         except ValueError:
             raw = None
         now = time.time()
+        logged = bool((raw or {}).get("logged"))
+        if logged != self.is_logged:
+            self.is_logged, self.pl_ready = logged, False
+            self.win.set_logged(logged)
+            self.logged.emit(logged)
+            if not logged:
+                self.playlists.emit(None)
+        if logged and not self.pl_ready:
+            self.page.runJavaScript(PLAYLISTS_JS, 0, self._on_playlists)
         snap, self.prev = parse(raw, self.prev, now)
         if snap:
             self.last_seen, self.gone = now, False

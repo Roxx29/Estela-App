@@ -110,6 +110,12 @@ class Controller(QObject):
         self.page_used = None  # canción que ya muestra la letra de YouTube Music
         self.ytm.lyrics.connect(self._on_page_lyrics)
         self.window.open_ytm.connect(self.ytm.show)
+        # cuenta de Google en YouTube Music integrado: pestañas «Siguientes» y «Mis playlists» del panel derecho
+        self.ytm.logged.connect(lambda on: self.window.set_account(logged=on))
+        self.ytm.playlists.connect(lambda pl: self.window.set_account(playlists=pl))
+        self.ytm.login_failed.connect(lambda: self.tray.showMessage(
+            "No se pudo iniciar sesión", "Hace falta Microsoft Edge WebView2 (viene con Windows 10 y 11)."))
+        self.window.tab_changed.connect(lambda t: t == 1 and self.ytm.refresh_playlists())
         self.window.song.connect(self._song)
         self.window.control.connect(self._control)
         self.genre_ready.connect(self._on_genre)
@@ -153,7 +159,9 @@ class Controller(QObject):
         f = show.font()
         f.setBold(True)
         show.setFont(f)
-        local = [menu.addAction("Abrir YouTube Music", self.ytm.show),
+        login = menu.addAction("Iniciar sesión con Google", self.ytm.toggle_login)
+        self.ytm.logged.connect(lambda on: login.setText("Cerrar sesión de Google" if on else "Iniciar sesión con Google"))
+        local = [menu.addAction("Abrir YouTube Music", self.ytm.show), login,
                  menu.addAction("Ver tu playlist (extensión de Chrome)…", self._extension)]
         menu.addAction("Pantalla completa", self._fullscreen)
         local.append(menu.addAction("Controlar desde el móvil…", self._pair))
@@ -337,6 +345,8 @@ class Controller(QObject):
             self.ytm.command("queue", ref)
         elif kind == "next":
             self.bridge.command("queue", ref, it["title"])  # la extensión la pone en la pestaña de YouTube Music
+        elif kind == "playlist":
+            self.ytm.play_playlist(ref)
         elif kind == "now" and self.active == "ytm":
             self.ytm.show()
         elif self.active == "ytm":

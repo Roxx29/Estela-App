@@ -1,7 +1,7 @@
 """Paneles laterales de la ventana de la letra, pintados dentro de ella como la rueda.
 
 Izquierda: controles de YouTube Music (anterior, −10 s, play/pausa, +10 s, siguiente).
-Derecha: "Sonó antes", carrusel vertical; la canción bajo el ratón crece y se ve según el estilo:
+Derecha: tres pestañas (Siguientes, Mis playlists, Sonó antes) y debajo un carrusel vertical; la canción bajo el ratón crece y se ve según el estilo:
 galaxia (Constelación), vinilo girando (Cinta) o altavoz con ondas (Latido).
 """
 import math
@@ -15,7 +15,10 @@ BUTTONS = (("prev", "", None), ("back", "", None), ("play", "", ""),
 EDGE_L, EDGE_R = 88.0, 120.0  # px desde el borde que muestran cada panel
 PILL_X, PILL_W, BTN = 16.0, 56.0, 44.0
 STRIP_R, THUMB, BIG, GAP = 16.0, 56.0, 160.0, 12.0
-STRIP_TOP, STRIP_BOTTOM = 64.0, 24.0  # debajo de los avisos
+STRIP_TOP, STRIP_BOTTOM = 100.0, 24.0  # debajo de los avisos y de las pestañas
+TABS = ("Siguientes", "Mis playlists", "Sonó antes")
+TAB_Y, TAB_W, TAB_H, TAB_GAP = 62.0, 96.0, 26.0, 4.0
+TABS_W = len(TABS) * TAB_W + (len(TABS) - 1) * TAB_GAP
 MAX_ITEMS = 7
 SHOW_T, HOVER_T, LINGER = 0.18, 0.22, 0.6
 HOME = 0.35  # la que suena, sin ratón encima: algo más grande que las demás
@@ -44,6 +47,15 @@ def button_at(x, y, h):
     if not (px <= x <= px + pw and py + 6 <= y < py + ph - 6):
         return None
     return min(len(BUTTONS) - 1, int((y - py - 6) // BTN))
+
+
+def tab_at(x, y, w):
+    """Pestaña (0..2) bajo el punto, o None."""
+    x0 = w - STRIP_R - TABS_W
+    if not (TAB_Y <= y < TAB_Y + TAB_H and x0 <= x < w - STRIP_R):
+        return None
+    i = int((x - x0) // (TAB_W + TAB_GAP))
+    return i if x0 + i * (TAB_W + TAB_GAP) + TAB_W > x else None
 
 
 def strip_layout(n, focus, amount, h, center=None):
@@ -79,6 +91,7 @@ def item_at(y, layout):
 
 class Panels:
     def __init__(self):
+        self.tab = 2  # Sonó antes: lo de siempre
         self.reset()
 
     def reset(self):
@@ -90,7 +103,7 @@ class Panels:
         self.item = None  # índice bajo el ratón en el carrusel
         self.focus, self.amount = None, 0.0  # lupa animada
         self.home = None  # índice de la que suena
-        self.n = 0
+        self.n, self.keep = 0, False  # keep: el panel se ve aunque no haya canciones (para llegar a las pestañas)
         self.layout = []
         self.last = None
         self.hint_until = 0.0
@@ -99,7 +112,7 @@ class Panels:
     # --- ratón ---
     def move(self, x, y, w, h, now, block=False):
         near_l = not block and x < EDGE_L or (self.left > 0.5 and x < PILL_X + PILL_W + 24)
-        near_r = not block and x > w - EDGE_R or (self.right > 0.5 and x > w - STRIP_R - BIG - 24)
+        near_r = not block and x > w - EDGE_R or (self.right > 0.5 and x > w - STRIP_R - TABS_W - 24)
         if self.near_l and not near_l:
             self.leave_l = now
         if self.near_r and not near_r:
@@ -109,11 +122,15 @@ class Panels:
         self.item = item_at(y, self.layout) if self.right > 0.5 and x > w - STRIP_R - BIG - 8 else None
 
     def press(self, x, y, w, h, now):
-        """('control', acción) / ('song', índice) / None."""
+        """('control', acción) / ('tab', pestaña) / ('song', índice) / None."""
         b = button_at(x, y, h) if self.left > 0.5 else None
         if b is not None:
             self.press_t, self.press_btn = now, b
             return "control", BUTTONS[b][0]
+        t = tab_at(x, y, w) if self.right > 0.5 else None
+        if t is not None:
+            self.tab, self.item = t, None
+            return "tab", t
         if self.right > 0.5 and x > w - STRIP_R - BIG - 8:
             i = item_at(y, self.layout)
             if i is not None:
@@ -121,26 +138,26 @@ class Panels:
         return None
 
     def hit(self, x, y, w, h):
-        return (self.left > 0.5 and button_at(x, y, h) is not None) or (
-            self.right > 0.5 and x > w - STRIP_R - BIG - 8 and item_at(y, self.layout) is not None)
+        return (self.left > 0.5 and button_at(x, y, h) is not None) or (self.right > 0.5 and (
+            tab_at(x, y, w) is not None or x > w - STRIP_R - BIG - 8 and item_at(y, self.layout) is not None))
 
     def busy(self, now):
         want_l = 1.0 if self.near_l or now < self.hint_until else 0.0
-        want_r = 1.0 if (self.near_r or now < self.hint_until) and self.n else 0.0
+        want_r = 1.0 if (self.near_r or now < self.hint_until) and (self.n or self.keep) else 0.0
         return (self.left != want_l or self.right != want_r or now < self.hint_until or now - self.press_t < 0.25
                 or (self.item is not None and self.right > 0 and self.animate)  # la ampliada se anima (no en Ligera)
                 or abs(self.amount - (1.0 if self.item is not None else HOME if self.home is not None else 0.0)) > 1e-3
                 or (not self.near_l and self.leave_l is not None and self.left > 0)
                 or (not self.near_r and self.leave_r is not None and self.right > 0))
 
-    def update(self, now, h, n, home=None):
+    def update(self, now, h, n, home=None, keep=False):
         """home: la que suena; sin ratón encima queda algo más grande (la lupa vuelve a ella)."""
         dt = 0.0 if self.last is None else min(0.1, now - self.last)
-        self.last, self.n = now, n
+        self.last, self.n, self.keep = now, n, keep
         hint = now < self.hint_until
         stay_l = self.near_l or hint or (self.leave_l is not None and now - self.leave_l < LINGER and self.left > 0)
         stay_r = (self.near_r or hint or (self.leave_r is not None and now - self.leave_r < LINGER
-                                          and self.right > 0)) and n > 0
+                                          and self.right > 0)) and (n > 0 or keep)
         self.left = _approach(self.left, 1.0 if stay_l else 0.0, dt, SHOW_T)
         self.right = _approach(self.right, 1.0 if stay_r else 0.0, dt, SHOW_T)
         if self.item is not None and self.item >= n:
@@ -160,10 +177,10 @@ class Panels:
         beat (envolvente 0..1), light (calidad Ligera)."""
         self.animate = not ctx["light"]
         self.home = next((i for i, it in enumerate(ctx["items"]) if it.get("kind") == "now"), None)
-        self.update(now, h, min(len(ctx["items"]), MAX_ITEMS), self.home)
+        self.update(now, h, min(len(ctx["items"]), MAX_ITEMS), self.home, ctx["keep"])
         if self.left > 0:
             self._controls(p, h, now, ctx)
-        if self.right > 0 and self.layout:
+        if self.right > 0:
             self._strip(p, w, now, ctx)
 
     def _controls(self, p, h, now, ctx):
@@ -210,6 +227,9 @@ class Panels:
         p.setOpacity(e)
         p.translate(12 * (1 - e), 0)
         hovered = None
+        self._tabs(p, w, ctx)
+        if not self.layout and ctx["empty"]:
+            self._note(p, w, ctx)
         for i, (cy, s) in enumerate(self.layout):
             it = ctx["items"][i]
             rect = QRectF(w - STRIP_R - s, cy - s / 2, s, s)
@@ -230,6 +250,33 @@ class Panels:
             {"ribbon": self._vinyl, "kinetic": self._speaker, "neon": self._speaker}.get(ctx["style"], self._galaxy)(p, it, rect, f, now, ctx)
             self._label(p, it, rect, ctx)
         p.restore()
+
+    def _tabs(self, p, w, ctx):
+        for i, name in enumerate(TABS):
+            rect = QRectF(w - STRIP_R - TABS_W + i * (TAB_W + TAB_GAP), TAB_Y, TAB_W, TAB_H)
+            on = i == self.tab
+            path = QPainterPath()
+            path.addRoundedRect(rect, TAB_H / 2, TAB_H / 2)
+            if ctx["paper"]:
+                p.fillPath(path, QColor(20, 20, 20, 235 if on else 150))
+            else:
+                p.fillPath(path, QColor(*ctx["rgb"], 150) if on else QColor(10, 10, 14, 120))
+            pm = ctx["label"](name, 12, on)
+            dpr = pm.devicePixelRatio()
+            p.setOpacity(p.opacity() * (1.0 if on else 0.65))
+            p.drawPixmap(QPointF(rect.center().x() - pm.width() / dpr / 2, rect.center().y() - pm.height() / dpr / 2), pm)
+            p.setOpacity(_ease(self.right))
+
+    def _note(self, p, w, ctx):
+        """Aviso corto cuando la pestaña no tiene nada que mostrar."""
+        pm = ctx["label"](ctx["empty"], 12, False)
+        dpr = pm.devicePixelRatio()
+        tw, th = pm.width() / dpr, pm.height() / dpr
+        pill = QRectF(w - STRIP_R - tw - 20, STRIP_TOP, tw + 20, th + 12)
+        path = QPainterPath()
+        path.addRoundedRect(pill, 8, 8)
+        p.fillPath(path, QColor(20, 20, 20, 235) if ctx["paper"] else QColor(10, 10, 14, 200))
+        p.drawPixmap(QPointF(pill.x() + 10, pill.y() + 6), pm)
 
     def _thumb(self, p, it, rect, ctx, circle=False):
         path = QPainterPath()
