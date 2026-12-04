@@ -240,7 +240,7 @@ class TestQuery(unittest.TestCase):
             raise urllib.error.HTTPError("u", 502, "Bad Gateway", None, None)
 
         with mock.patch.object(lyrics, "_get", bad_gateway), tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(lyrics, "CACHE", tmp):
+                mock.patch.object(lyrics, "CACHE", tmp), mock.patch.object(lyrics.providers, "PROVIDERS", []):
             self.assertIsNone(lyrics._query("Canción", "Grupo", "Álbum", 205.0))
             with self.assertRaises(OSError) as ctx:  # la app reintenta en vez de "Sin letra"
                 lyrics.fetch("Canción", "Grupo", "Álbum", 205.0)
@@ -258,7 +258,7 @@ class TestQuery(unittest.TestCase):
 
         old = hashlib.sha1("grupo|canción|205".encode()).hexdigest()
         with mock.patch.object(lyrics, "_get", down), tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(lyrics, "CACHE", tmp):
+                mock.patch.object(lyrics, "CACHE", tmp), mock.patch.object(lyrics.providers, "PROVIDERS", []):
             with open(os.path.join(tmp, old + ".json"), "w", encoding="utf-8") as f:
                 json.dump([[1.0, "Vieja"]], f)
             self.assertEqual(lyrics.fetch("Canción", "Grupo", "Álbum", 205.0), [(1.0, "Vieja")])
