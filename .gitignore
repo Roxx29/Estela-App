@@ -12,3 +12,6 @@ __pycache__/
 # Servidor de Escuchar juntos
 server/node_modules/
 server/.wrangler/
+
+# Capturas temporales de diseño
+capturas_tmp/

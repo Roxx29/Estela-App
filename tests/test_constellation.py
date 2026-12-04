@@ -8,9 +8,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # El runner de GitHub es ~2,5 veces más lento (Nueva York: 9,5 ms frente a ~3,8 ms): en CI los límites de tiempo se triplican
 FACTOR_CI = 3 if os.environ.get("CI") else 1
 
-from PySide6.QtCore import QObject, Signal  # noqa: E402
-from PySide6.QtGui import QPixmap  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QPointF, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QKeyEvent, QPixmap  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from brillomusical import constellation, kinetic, quality  # noqa: E402
 
@@ -211,6 +211,141 @@ class TestConstellationPaint(unittest.TestCase):
         self.assertNotIn("lyrics_transition", settings)
         self.win.set_transition("wave")
         self.assertEqual(settings["lyrics_transition"], "wave")
+
+
+CARDS = [{"id": f"abcdefghi{i:02d}", "title": f"Canción {i}", "artist": "Artista", "dur": 180 + i, "thumb": ""}
+         for i in range(8)]
+
+
+def key(win, k, mods=Qt.NoModifier):
+    win.keyPressEvent(QKeyEvent(QEvent.KeyPress, k, mods))
+
+
+class TestDockYHoja(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, setting="high"):
+        win = constellation.LyricsWindow(Settings(help_shown=True), Frames(), quality.Governor(setting))
+        win.resize(1280, 720)
+        win.set_lyrics("", MODEL)
+        win.set_snapshot(snap(1.0))
+        win.show()
+        self.pm = QPixmap(1280, 720)
+        return win
+
+    def settle(self, win, n=40):
+        """Avanza el reloj de las animaciones sin esperar de verdad."""
+        for _ in range(n):
+            win.render(self.pm)
+            win.sheet.last = None if win.sheet.last is None else win.sheet.last - 0.033
+            win.dock.last_draw = None if win.dock.last_draw is None else win.dock.last_draw - 0.033
+
+    def test_dock_se_abre_con_intencion_y_se_pinta(self):
+        win = self.make()
+        self.assertFalse(win.dock.visible)
+        win.dock.anims.snap("show", 1.0)
+        win.dock.opened, win.dock.last_in = True, time.monotonic()
+        win.render(self.pm)
+        self.assertTrue(win.dock.visible)
+        win.ctl = {"like": "LIKE", "shuffle": True, "repeat": "ALL"}
+        win.set_playback("ytm", 40)
+        win.render(self.pm)
+
+    def test_hoja_buscar_y_menu_en_alta_y_ligera(self):
+        for setting in ("high", "light"):
+            win = self.make(setting)
+            win.menu_tree = lambda: [{"id": "0", "label": "Brillo en los bordes", "kind": "check", "on": True},
+                                     {"label": "Calidad", "items": [{"id": "1.0", "label": "Alta", "kind": "radio", "on": True}]}]
+            key(win, Qt.Key_F, Qt.ControlModifier)  # Ctrl+F abre Buscar
+            self.assertTrue(win.sheet.open)
+            self.assertEqual(win.sheet.tab, 0)
+            seen = []
+            win.search_query.connect(lambda t, tok: seen.append((t, tok)))
+            win.search.set_results(win.search.token, CARDS)
+            self.settle(win)
+            self.assertTrue(win.sheet.frozen() or setting == "light")
+            win.sheet.show(1, win.size(), win.quality.light)  # Menú
+            self.settle(win)
+            key(win, Qt.Key_Escape)
+            self.settle(win)
+            self.assertFalse(win.sheet.visible)
+            self.assertIsNone(win.sheet.blur)  # soltó la instantánea
+            key(win, Qt.Key_Comma)  # "," abre el Menú
+            self.assertEqual(win.sheet.tab, 1)
+
+    def test_enter_reproduce_y_cierra(self):
+        win = self.make()
+        win.open_sheet(0)
+        played = []
+        win.search_play.connect(played.append)
+        win._search_play(CARDS[0])
+        self.assertEqual(played, [CARDS[0]])
+        self.assertFalse(win.sheet.open)
+
+    def test_hoja_es_modal_con_teclas(self):
+        win = self.make()
+        win.open_sheet(1)
+        sent = []
+        win.control.connect(sent.append)
+        key(win, Qt.Key_Space)  # con la hoja abierta no es atajo de la letra
+        self.assertEqual(sent, [])
+        key(win, Qt.Key_Escape)
+        key(win, Qt.Key_Space)
+        self.assertEqual(sent, ["play"])
+
+    def test_ocultar_cierra_todo(self):
+        win = self.make()
+        win.open_sheet(0)
+        win.dock.opened = True
+        win.hide()
+        self.assertFalse(win.sheet.visible)
+        self.assertFalse(win.dock.near)
+
+    def test_presupuesto_dock_y_hoja(self):
+        win = self.make()
+        win.dock.anims.snap("show", 1.0)
+        win.dock.opened, win.dock.last_in = True, time.monotonic() + 1e6
+        for _ in range(3):
+            win.render(self.pm)
+        n, t0 = 40, time.perf_counter()
+        for i in range(n):
+            win.set_snapshot(snap(0.5 + 3.5 * i / n))
+            win.render(self.pm)
+        ms = (time.perf_counter() - t0) / n * 1000
+        print(f"dock abierto: {ms:.2f} ms/fotograma")
+        self.assertLess(ms, 4 * FACTOR_CI)
+        win.dock.reset()
+        win.open_sheet(0)
+        win.search.set_results(win.search.token, CARDS)
+        self.settle(win)
+        n, t0 = 40, time.perf_counter()
+        for _ in range(n):
+            win.render(self.pm)
+        ms = (time.perf_counter() - t0) / n * 1000
+        print(f"hoja abierta: {ms:.2f} ms/fotograma")
+        self.assertLess(ms, 6 * FACTOR_CI)
+
+    def test_arbol_del_menu_para_la_hoja(self):
+        from brillomusical.main import Controller  # aquí: importar main arrastra Qt en toda la colección
+
+        class D:  # solo el método, sin construir el Controller
+            _menu_tree = Controller._menu_tree
+
+        menu = QMenu()
+        show = menu.addAction("Mostrar letra")
+        show.setData("hide")
+        salir = menu.addAction("Salir")
+        salir.setData("local")
+        sub = menu.addMenu("Calidad")
+        sub.addAction("Alta").setCheckable(True)
+        tree = D()._menu_tree(menu)  # móvil: sin lo local
+        self.assertEqual([n["label"] for n in tree], ["Mostrar letra", "Calidad"])
+        tree = D()._menu_tree(menu, local=True)  # hoja: con lo local, sin "Mostrar letra"
+        self.assertEqual([n["label"] for n in tree], ["Salir", "Calidad"])
+        self.assertEqual(tree[0]["id"], "1")  # ids por índice incluyendo lo omitido
+        self.assertEqual(tree[1]["items"][0]["id"], "2.0")
 
 
 if __name__ == "__main__":

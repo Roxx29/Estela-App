@@ -14,7 +14,7 @@ from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import (artwork, audio, backdrop, beat, bridge, color, constellation, cover, history, intro, kinetic, lyrics, nyc,
-               quality, remote, transitions, ytm)
+               quality, remote, transitions, ytm, ytsearch)
 from .color import FALLBACK
 from .constellation import SEARCHING, LyricsWindow
 from .glow import Glow
@@ -66,6 +66,7 @@ class Controller(QObject):
     lyrics_ready = Signal(object, str, object)  # (clave de canción, estado, líneas)
     hd_ready = Signal(object, str, object, object)  # (clave de canción, art_id, fondo, carátula)
     genre_ready = Signal(object, object)  # (clave de canción, género de iTunes o None)
+    search_ready = Signal(int, object)  # (token, tarjetas o "offline") de la búsqueda de la hoja
 
     def __init__(self, app):
         super().__init__()
@@ -118,6 +119,16 @@ class Controller(QObject):
         self.window.tab_changed.connect(lambda t: t == 1 and self.ytm.refresh_playlists())
         self.window.song.connect(self._song)
         self.window.control.connect(self._control)
+        # dock y hoja (Buscar / Menú) de la ventana
+        self.window.seek_to.connect(self._seek_to)
+        self.window.volume_to.connect(self._set_volume)
+        self.window.like_toggle.connect(lambda: self._player_button("like"))
+        self.window.shuffle_toggle.connect(lambda: self._player_button("shuffle"))
+        self.window.repeat_cycle.connect(lambda: self._player_button("repeat"))
+        self.window.search_query.connect(self._search)
+        self.window.search_play.connect(lambda card: self.ytm.play_video(card["id"]))
+        self.search_ready.connect(self.window.set_search)
+        self.window.menu_action.connect(self._menu_action)
         self.genre_ready.connect(self._on_genre)
         self.seek = (None, 0.0)  # (destino, hora) del último ±10 s: dos seguidos suman aunque SMTC no haya respondido
         self.room = RoomPanel(self.window, self.settings, _RoomPlayer(self))
@@ -156,6 +167,7 @@ class Controller(QObject):
     def _tray(self, app):
         menu = QMenu()
         show = menu.addAction("Mostrar letra", self._open)
+        show.setData("hide")  # la hoja ya está en la ventana de la letra
         f = show.font()
         f.setBold(True)
         show.setFont(f)
@@ -252,6 +264,7 @@ class Controller(QObject):
         self.tray.activated.connect(lambda r: r == QSystemTrayIcon.DoubleClick and self._open())
         self.tray.show()
         self.menu = menu  # que no lo recoja el recolector
+        self.window.menu_tree = lambda: self._menu_tree(self.menu, local=True)  # la hoja ve también lo local
 
     @staticmethod
     def _choice(menu, title, keys, names, current, pick):
@@ -291,6 +304,7 @@ class Controller(QObject):
         self.sources[name] = snap
         self.active, chosen = ytm.choose(self.sources["ext"], self.sources["ytm"], self.active)
         self._show_queue()
+        self.window.set_playback(self.active, self._volume())
         self._on_snapshot(chosen)
 
     def _on_queue(self, queue):
@@ -482,15 +496,15 @@ class Controller(QObject):
         self.pair = remote.pair_window(self.remote.url(), self._remote_renew, self._remote_off)
         self.pair.destroyed.connect(lambda: setattr(self, "pair", None))
 
-    def _menu_tree(self, menu, prefix=""):
-        """El menú de la bandeja para el móvil: así el móvil tiene todos los ajustes y siempre al día."""
+    def _menu_tree(self, menu, prefix="", local=False):
+        """El menú de la bandeja para el móvil (sin lo local) y para la hoja (con lo local, sin "Mostrar letra")."""
         out = []
         for i, act in enumerate(menu.actions()):
-            if act.isSeparator() or act.data() == "local" or not act.isVisible():
+            if act.isSeparator() or not act.isVisible() or (act.data() == "local" and not local)                     or (act.data() == "hide" and local):
                 continue
             label = act.text().replace("&", "")
             if act.menu():
-                out.append({"label": label, "items": self._menu_tree(act.menu(), f"{prefix}{i}.")})
+                out.append({"label": label, "items": self._menu_tree(act.menu(), f"{prefix}{i}.", local)})
             else:
                 group = act.actionGroup()
                 kind = "radio" if group and group.isExclusive() else "check" if act.isCheckable() else "button"
@@ -536,19 +550,51 @@ class Controller(QObject):
                       for q in (win.queue or [])[:100]],
             "menu": self._menu_tree(self.menu)})
 
+    def _seek_to(self, value):
+        """Saltar a un segundo (móvil y dock): nunca pasa del final ni en un anuncio."""
+        snap = self.window.snap
+        if snap and not snap["ad"]:
+            self._send("seek", min(value, max(0.0, snap["duration"] - 1)) if snap["duration"] else value)
+
+    def _set_volume(self, value):
+        self.remote_vol = (value, time.monotonic())
+        if self.active == "ytm":
+            self.ytm.command("volume", value)
+        else:
+            self.bridge.command("volume", value)  # la extensión de Chrome; SMTC no tiene volumen
+        self.window.set_playback(self.active, self._volume())
+
+    def _player_button(self, name):
+        """Me gusta / aleatorio / repetir: solo existen en el YouTube Music integrado."""
+        if self.active == "ytm":
+            self.ytm.command(name)
+
+    def _search(self, text, token):
+        """Búsqueda de la hoja en un hilo; la vista descarta lo que llegue con un token viejo."""
+        def work():
+            try:
+                found = ytsearch.cards_for(text)
+            except (OSError, ValueError):
+                found = "offline"
+            self.search_ready.emit(token, found)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _menu_action(self, path):
+        act = self._find_action(path)
+        if act is None or act.menu() is not None or not act.isEnabled():
+            return
+        if act.data() == "local":  # abre ventanas, avisos o cierra la app: la hoja se va antes
+            self.window.close_sheet()
+        act.trigger()
+
     def _on_remote(self, name, value):
         if name == "control":
             self._control(value)
         elif name == "seek":
-            snap = self.window.snap
-            if snap and not snap["ad"]:
-                self._send("seek", min(value, max(0.0, snap["duration"] - 1)) if snap["duration"] else value)
+            self._seek_to(value)
         elif name == "volume":
-            self.remote_vol = (value, time.monotonic())
-            if self.active == "ytm":
-                self.ytm.command("volume", value)
-            else:
-                self.bridge.command("volume", value)  # la extensión de Chrome; SMTC no tiene volumen
+            self._set_volume(value)
         elif name == "queue":
             queue = self.window.queue or []
             if value < len(queue):

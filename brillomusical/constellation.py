@@ -14,10 +14,10 @@ from collections import OrderedDict, deque
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QFontInfo, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLineEdit, QWidget
 
-from . import (backdrop, color, cover, effects, finish, history, kinetic, layout, loco, lyrics, media, neon, nyc, panels,
-               quality, ribbon, transitions, wheel, ytm)
+from . import (backdrop, color, cover, dock, effects, finish, history, kinetic, layout, loco, lyrics, media, menu_view, neon,
+               nyc, panels, quality, ribbon, search_view, sheet, transitions, ui, wheel, ytm)
 from .color import FALLBACK
 
 # tamaños en fracción de la altura de la ventana: (estrella, texto)
@@ -33,8 +33,8 @@ TEXT_TINT = 0.15  # dúos: texto blanco con este poco del color de su voz
 MINI_FLASH, MINI_MIN = 0.2, 0.09  # destello breve al empezar cada trozo cantado de >= 90 ms
 WHITE = (255, 255, 255)
 SEARCHING = "Buscando letra…"
-HELP = "Espacio play/pausa · N/P siguiente/anterior · Mayús+←/→ ±10 s · M menú · F pantalla completa · L estilo · B fondo · C carátula · T transición · ←/→ sincronizar · H atajos"
-FIRST_TIP = "Acerca el ratón a los bordes: menú arriba, controles a la izquierda, canciones a la derecha"
+HELP = "Espacio play/pausa · N/P siguiente/anterior · Mayús+←/→ ±10 s · Ctrl+F busca · , ajustes · M rueda · F pantalla completa · L estilo · B fondo · C carátula · T transición · ←/→ sincronizar · H atajos"
+FIRST_TIP = "Mueve el ratón abajo para ver los controles. Ctrl+F busca."
 CURSOR_HIDE = 2500  # ms quieto en pantalla completa antes de ocultar el cursor
 # Latido: letra (·alto), mínimo, base de la última fila (·alto), margen izquierdo y anchura máxima (·ancho)
 KIN_SIZE, KIN_MIN, KIN_Y, KIN_X, KIN_W = 0.13, 0.08, 0.90, 0.06, 0.88
@@ -77,6 +77,14 @@ class LyricsWindow(QWidget):
     nyc_bg_changed = Signal(str)  # B en Nueva York: siguiente fondo de ese estilo
     style_changed = Signal(str)  # L: Automático / Constelación / Latido / Cinta
     quality_changed = Signal(str)
+    menu_action = Signal(str)  # hoja > Menú: id (ruta por índices) del elemento pulsado
+    seek_to = Signal(float)  # dock: segundo al que saltar
+    volume_to = Signal(int)  # dock: volumen 0..100
+    like_toggle = Signal()
+    shuffle_toggle = Signal()
+    repeat_cycle = Signal()
+    search_query = Signal(str, int)  # hoja > Buscar: (texto, token)
+    search_play = Signal(object)  # hoja > Buscar: tarjeta {"id", "title", "artist", "dur", "thumb"}
 
     def __init__(self, settings, frames, governor):
         super().__init__()
@@ -107,6 +115,19 @@ class LyricsWindow(QWidget):
         self.nyc_plates, self.nyc_sky, self.nyc_prev = {}, None, None
         self.wheel = wheel.Wheel()
         self.panels = panels.Panels()
+        # dock de controles y hoja Buscar / Menú (se pintan encima de todo; cerrados no cuestan nada)
+        self.ctl, self.volume, self.source = None, None, "ext"  # estado del reproductor que muestra el dock
+        self.menu_tree = lambda: []  # main lo cambia: árbol de la bandeja
+        self.shot, self.look_cache = False, (None, None)
+        self.dock = dock.Dock(control=self.control.emit, seek=self.seek_to.emit, volume=self.volume_to.emit,
+                              like=self.like_toggle.emit, shuffle=self.shuffle_toggle.emit, repeat=self.repeat_cycle.emit,
+                              search=lambda: self.open_sheet(0), menu=lambda: self.open_sheet(1),
+                              notice=lambda t: self.toast(t, 2.4))
+        self.edit = QLineEdit(self)
+        self.search = search_view.SearchView(self.edit, self.search_query.emit, self._search_play, self._queue_thumb)
+        self.menu = menu_view.MenuView(lambda: self.menu_tree(), self.menu_action.emit)
+        self.sheet = sheet.Sheet(self.search, self.menu, self.edit, self._grab)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.history = history.History()
         self.queue, self.qthumbs, self.carousel = [], {}, []  # cola de YouTube Music integrado
         self.playlists, self.logged = None, False  # playlists de la cuenta (None = sin cargar) y si hay sesión
@@ -161,6 +182,7 @@ class LyricsWindow(QWidget):
     # --- estado que llega desde main ---
     def set_snapshot(self, snap):
         self.snap = snap
+        self.ctl = snap.get("ctl") if snap else None
         if snap and snap["color"] and tuple(snap["color"]) != tuple(self.rgb):
             self.rgb = tuple(snap["color"])
             self.halos.clear()
@@ -280,6 +302,60 @@ class LyricsWindow(QWidget):
         """Estado de la cuenta de YouTube Music integrado para las pestañas del panel derecho."""
         self.logged = self.logged if logged is None else logged
         self.playlists = self.playlists if playlists is False else playlists
+
+    def set_playback(self, source, volume):
+        """Fuente activa ("ytm" / "ext") y volumen 0..100 (None si no se conoce) para el dock."""
+        self.source, self.volume = source, volume
+
+    def set_search(self, token, result):
+        """Resultado de la búsqueda (lista de tarjetas) o error (texto, p. ej. "offline")."""
+        if isinstance(result, str):
+            self.search.set_error(token, result)
+        else:
+            self.search.set_results(token, result)
+        self.update()
+
+    def _search_play(self, card):
+        self.search_play.emit(card)
+        self.close_sheet()
+
+    # --- hoja ---
+    def _grab(self):
+        """Instantánea de la ventana sin dock ni hoja (una vez al abrir)."""
+        img = QImage(self.size(), QImage.Format_ARGB32_Premultiplied)
+        self.shot = True
+        self.render(img)
+        self.shot = False
+        return img
+
+    def open_sheet(self, tab):
+        if not self.isVisible():
+            return
+        self.wheel.reset()  # la rueda y los paneles no salen en la instantánea
+        self.panels.reset()
+        self.sheet.show(tab, self.size(), self.quality.light)
+        if self.isFullScreen():
+            self.unsetCursor()
+        self._wheel_frames()
+        self.update()
+
+    def close_sheet(self):
+        self.sheet.close()
+        self.setFocus()  # el campo de búsqueda suelta el teclado
+        self._wheel_frames()
+        self.update()
+
+    def _look(self):
+        key = (self.rgb, self.quality.light, self.style == "ribbon", self.family)
+        if self.look_cache[0] != key:
+            self.look_cache = (key, ui.Look(*key))
+        return self.look_cache[1]
+
+    def _dock_state(self):
+        snap = self.snap
+        return {"snap": snap, "pos": max(0.0, self.position() - self.offset) if snap else 0.0,
+                "cover": self.cover.img, "ctl": self.ctl, "volume": self.volume, "source": self.source,
+                "logged": self.logged}
 
     def _empty(self):
         """Aviso de la pestaña si no tiene nada que mostrar."""
@@ -446,9 +522,25 @@ class LyricsWindow(QWidget):
             if not self.skip:
                 self.update()
 
+    def _card_lift(self, w, h):
+        """Px que sube la tarjeta de carátula (abajo a la izquierda) para dejar 16 px sobre el dock, al ritmo del dock."""
+        if not self.dock.visible:
+            return 0.0
+        g = cover.card_geometry(w, h)
+        r = dock.dock_rect(w, h)
+        if g["x"] + g["w"] <= r.x() or g["y"] + g["h"] <= r.y() - 16:
+            return 0.0  # no se solapan en horizontal, o ya hay hueco
+        return min(0.0, (r.y() - 16) - (g["y"] + g["h"])) * self.dock.show
+
+    def _toast_edge(self, now):
+        """El aviso se anima al entrar y al salir: solo entonces pide fotogramas."""
+        age = now - self.toast_t
+        return age < 0.2 or self.toast_secs - 0.16 < age < self.toast_secs + 0.05
+
     def _wheel_frames(self):
         now = time.monotonic()
-        on = self.wheel.busy(now) or self.panels.busy(now)  # rueda y paneles: fotogramas solo mientras se animan
+        on = (self.wheel.busy(now) or self.panels.busy(now) or self.dock.busy(now)
+              or self.sheet.busy(now) or self._toast_edge(now))  # rueda, paneles, dock y hoja: fotogramas solo mientras se animan
         if on != self.wheel_on:
             self.wheel_on = on
             self.frames.want("wheel", on)
@@ -491,6 +583,19 @@ class LyricsWindow(QWidget):
     CONTROLS = {Qt.Key_Space: "play", Qt.Key_N: "next", Qt.Key_P: "prev"}
 
     def keyPressEvent(self, e):
+        k = e.key()
+        if k == Qt.Key_Escape and self.sheet.open:
+            return self.close_sheet()
+        if k in (Qt.Key_K, Qt.Key_F) and e.modifiers() & Qt.ControlModifier:
+            return self.open_sheet(0)
+        if k == Qt.Key_F1:
+            return self.toast(HELP, 6)
+        if self.sheet.open:  # la hoja es modal: los atajos de la letra no llegan (y el campo se queda las teclas)
+            if not self.sheet.key(k):
+                e.ignore()
+            return self.update()
+        if k == Qt.Key_Comma:
+            return self.open_sheet(1)
         if e.key() in (Qt.Key_Left, Qt.Key_Right) and e.modifiers() & Qt.ShiftModifier:
             self.control.emit("fwd" if e.key() == Qt.Key_Right else "back")
         elif e.key() in self.CONTROLS and e.isAutoRepeat():
@@ -519,22 +624,36 @@ class LyricsWindow(QWidget):
     # --- ratón: rueda, doble clic y cursor en pantalla completa ---
     def mouseMoveEvent(self, e):
         x, y, now = e.position().x(), e.position().y(), time.monotonic()
-        pn = self.panels
-        before = (self.wheel.near, self.wheel.hover, pn.near_l, pn.near_r, pn.btn, pn.item)
-        self.wheel.move(x, y, self.width(), now)
-        pn.move(x, y, self.width(), self.height(), now, block=bool(self.wheel.target))
+        pn, w, h = self.panels, self.width(), self.height()
+        before = (self.wheel.near, self.wheel.hover, pn.near_l, pn.near_r, pn.btn, pn.item, self.dock.near)
+        sheet_open = self.sheet.open
+        if sheet_open:
+            self.sheet.move(x, y, w, h)
+            self.update()
+        if not sheet_open:
+            self.wheel.move(x, y, w, now)
+        self.dock.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open)
+        pn.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open or self.dock.hit(x, y, w, h))
         self._wheel_frames()
         if self.isFullScreen():
             self.unsetCursor()
             self.cursor_timer.start()
-        if (self.wheel.near, self.wheel.hover, pn.near_l, pn.near_r, pn.btn, pn.item) != before and not self.animating:
+        if (self.wheel.near, self.wheel.hover, pn.near_l, pn.near_r, pn.btn, pn.item, self.dock.near) != before and not self.animating:
             self.update()  # sonando ya repinta el reloj
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
-            x, y = e.position().x(), e.position().y()
-            action = self.wheel.press(x, y, self.width())
-            hit = None if action else self.panels.press(x, y, self.width(), self.height(), time.monotonic())
+            x, y, w, h, now = e.position().x(), e.position().y(), self.width(), self.height(), time.monotonic()
+            if self.dock.visible and self.dock.hit(x, y, w, h):  # el dock manda, también con la hoja abierta
+                self.dock.press(x, y, w, h, now)
+                self._wheel_frames()
+                return self.update()
+            if self.sheet.open:
+                self.sheet.press(x, y, w, h)
+                self._wheel_frames()
+                return self.update()
+            action = self.wheel.press(x, y, w)
+            hit = None if action else self.panels.press(x, y, w, h, now)
             if action and action != "toggle":
                 self.cycle(action)
             elif hit and hit[0] == "control":
@@ -547,11 +666,31 @@ class LyricsWindow(QWidget):
             self.update()
         super().mousePressEvent(e)
 
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            x, y, w, h = e.position().x(), e.position().y(), self.width(), self.height()
+            self.dock.release(x, y, w, h)
+            if self.sheet.open:
+                self.sheet.release(x, y)
+            self._wheel_frames()
+            self.update()
+        super().mouseReleaseEvent(e)
+
+    def wheelEvent(self, e):
+        if self.sheet.open:
+            self.sheet.wheel(e.angleDelta().y())
+            self._wheel_frames()
+            self.update()
+
     def mouseDoubleClickEvent(self, e):
         x, y = e.position().x(), e.position().y()
         if e.button() != Qt.LeftButton:
             return
-        if self.panels.hit(x, y, self.width(), self.height()):
+        if self.sheet.open:
+            self.mousePressEvent(e)
+        elif self.dock.visible and self.dock.hit(x, y, self.width(), self.height()):
+            self.mousePressEvent(e)  # el dock cuenta dos clics (siguiente, +10 s)
+        elif self.panels.hit(x, y, self.width(), self.height()):
             self.mousePressEvent(e)  # dos clics rápidos en "siguiente" o "+10 s" cuentan dos veces
         elif not self.wheel.hit(x, y, self.width()):
             self.toggle_fullscreen()
@@ -560,11 +699,13 @@ class LyricsWindow(QWidget):
         now = time.monotonic()
         self.wheel.move(-1e4, -1e4, self.width(), now)
         self.panels.move(self.width() / 2, -1e4, self.width(), self.height(), now)
+        self.dock.move(-1e4, -1e4, self.width(), self.height(), now, block=self.sheet.open)
         self._wheel_frames()
         super().leaveEvent(e)
 
     def _hide_cursor(self):
-        if self.isFullScreen() and not self.wheel.target and not self.panels.left and not self.panels.right:
+        if (self.isFullScreen() and not self.wheel.target and not self.panels.left and not self.panels.right
+                and not self.dock.visible and not self.sheet.visible):
             self.setCursor(Qt.BlankCursor)
 
     # --- ventana ---
@@ -586,8 +727,7 @@ class LyricsWindow(QWidget):
     def hideEvent(self, e):
         super().hideEvent(e)
         self._update_timer()
-        self.wheel.reset()  # oculta no se pinta: una animación a medias pediría fotogramas para siempre
-        self.panels.reset()
+        self._reset_all()  # oculta no se pinta: una animación a medias pediría fotogramas para siempre
         self._wheel_frames()
 
     def changeEvent(self, e):
@@ -595,12 +735,17 @@ class LyricsWindow(QWidget):
         if e.type() == QEvent.WindowStateChange:  # minimizar / restaurar
             self._update_timer()
             if self.isMinimized():
-                self.wheel.reset()
-                self.panels.reset()
-                self._wheel_frames()
+                self._reset_all()
             if not self.isFullScreen():  # salió por la bandeja, Win+↓…: el cursor vuelve
                 self.cursor_timer.stop()
                 self.unsetCursor()
+
+    def _reset_all(self):
+        self.wheel.reset()
+        self.panels.reset()
+        self.dock.reset()
+        self.sheet.reset()
+        self._wheel_frames()
 
     def resizeEvent(self, e):
         self.bg = self.nebula = None
@@ -743,6 +888,11 @@ class LyricsWindow(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)  # halo, nebulosa y etiquetas escaladas o en posición decimal
+        if not self.shot and self.sheet.frozen():  # hoja asentada: la letra de debajo es la instantánea difuminada
+            self._overlay(p, now, self.width(), self.height())
+            self._toast(p, now, self.width())
+            p.end()
+            return self._wheel_frames()
         # resplandor de la palabra que suena: late con el golpe; en Ligera no hay
         self.bloom_k = 0.0 if self.quality.light else 0.35 + 0.25 * effects.env(now - self.beat_t, 0.04, 0.22)
         if self.quality.light:
@@ -760,16 +910,7 @@ class LyricsWindow(QWidget):
         # acabado: una vez por fotograma, encima del estilo (y de la instantánea de Loco) y debajo de avisos y paneles
         self.finish.draw(p, w, self.height(), now, effects.env(now - self.beat_t, 0.04, 0.22), self.quality.light,
                          paper=self.style == "ribbon")
-        if now - self.toast_t < self.toast_secs and self.wheel.open == 0:  # aviso (con la rueda, su etiqueta) en una pastilla oscura (legible sobre portadas claras)
-            pm = self._text_pixmap(self.toast_text, 13, False, (255, 255, 255), False)
-            tw, th = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
-            pill = QRectF(w - tw - 16 - 12, 16 - 6, tw + 24, th + 12)
-            p.setOpacity(0.75 * min(1.0, 3 * (1 - (now - self.toast_t) / self.toast_secs)))
-            path = QPainterPath()
-            path.addRoundedRect(pill, 8, 8)
-            p.fillPath(path, QColor(0, 0, 0, 90 if self.style != "ribbon" else 200))
-            p.drawPixmap(QPointF(pill.x() + 12, pill.y() + 6), pm)
-            p.setOpacity(1.0)
+        self._toast(p, now, w)
         snap = self.snap
         self.panels.draw(p, self.width(), self.height(), now, {
             "playing": bool(snap) and snap["playing"], "rgb": self.rgb, "paper": self.style == "ribbon",
@@ -780,11 +921,34 @@ class LyricsWindow(QWidget):
             p.fillRect(self.rect(), QColor(0, 0, 0, round(110 * self.wheel.open)))
         self.wheel.draw(p, self.width(), self.rgb, self.wheel_value,
                         lambda t: self._text_pixmap(t, 13, True, (255, 255, 255), False), now)
+        self._overlay(p, now, w, self.height())
         p.end()
         self._wheel_frames()
         if self.animating and self.quality.feed((time.perf_counter() - t0) * 1000, now):
             self.toast("Calidad ligera para ir más fluido", 3)
             self.quality_changed.emit(self.quality.setting)
+
+    def _toast(self, p, now, w):
+        if now - self.toast_t < self.toast_secs and self.wheel.open == 0:  # aviso (con la rueda, su etiqueta) en una pastilla oscura (legible sobre portadas claras)
+            pm = self._text_pixmap(self.toast_text, 13, False, (255, 255, 255), False)
+            tw, th = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
+            age = now - self.toast_t
+            enter = _out_cubic(min(1.0, age / 0.2))  # entra 200 ms (8 px) y sale en los últimos 160 ms
+            pill = QRectF(w - tw - 16 - 12, 16 - 6 - 8 * (1 - enter), tw + 24, th + 12)
+            p.setOpacity(0.75 * enter * max(0.0, min(1.0, (self.toast_secs - age) / 0.16)))
+            path = QPainterPath()
+            path.addRoundedRect(pill, 8, 8)
+            p.fillPath(path, QColor(0, 0, 0, 90 if self.style != "ribbon" else 200))
+            p.drawPixmap(QPointF(pill.x() + 12, pill.y() + 6), pm)
+            p.setOpacity(1.0)
+
+    def _overlay(self, p, now, w, h):
+        """Dock y hoja, encima de todo (cerrados no cuestan: ni se construye el aspecto)."""
+        if self.shot or not (self.dock.visible or self.sheet.visible or self.dock.busy(now)):
+            return
+        look = self._look()
+        self.dock.draw(p, w, h, now, look, self._dock_state())
+        self.sheet.draw(p, w, h, look, now)
 
     def _paint(self, p, now):
         w, h = self.width(), self.height()
@@ -822,7 +986,11 @@ class LyricsWindow(QWidget):
         hero = playing_song and self.cover.draw_hero(p, w, h, self.rgb, prog, self.backdrop.energy,
                                                      self.devicePixelRatioF(), native)
         if playing_song and not hero and (self.cover.mode == "top" or self.cover.mode == "card" and not pulse):
+            dy = self._card_lift(w, h) if self.cover.mode == "card" else 0.0
+            p.save()
+            p.translate(0, dy)
             self.cover.draw_front(p, w, h, self.rgb, prog, self.devicePixelRatioF())
+            p.restore()
         elif snap and not hero:
             p.setOpacity(0.4)
             p.drawPixmap(QPointF(16, 10), self._text_pixmap(f"{snap['title']} · {snap['artist']}", 13, False,

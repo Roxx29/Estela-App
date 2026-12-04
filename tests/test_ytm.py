@@ -76,6 +76,23 @@ class TestYtm(unittest.TestCase):
         snap, prev = ytm.parse(raw(title="Otra", pos=0.3, duration=180), prev, 101.5)
         self.assertEqual(snap["duration"], 180)
 
+    def test_ctl_opcional(self):
+        self.assertIsNone(ytm.parse(raw(), None, 0)[0]["ctl"])  # sin clave
+        self.assertIsNone(ytm.parse(raw(ctl="basura"), None, 0)[0]["ctl"])
+        c = {"like": "LIKE", "shuffle": True, "repeat": "ONE"}
+        self.assertEqual(ytm.parse(raw(ctl=c), None, 0)[0]["ctl"], c)
+        self.assertEqual(ytm.parse(raw(ctl={"like": "x", "shuffle": 1, "repeat": None}), None, 0)[0]["ctl"],
+                         {"like": None, "shuffle": None, "repeat": None})
+        for n in ("like", "shuffle", "repeat"):
+            self.assertIn(n, ytm.COMMANDS)
+        self.assertIn("ctl:", ytm.READ_JS)
+
+    def test_play_video(self):
+        y = ytm.Ytm(".")
+        y.play_video("no es id")  # inválido: no crea nada
+        self.assertIsNone(y.win)
+        self.assertIsNone(y.pending_id)
+
     def test_anuncio(self):
         self.assertTrue(ytm.parse(raw(ad=True), None, 0)[0]["ad"])
 

@@ -22,7 +22,7 @@ from PySide6.QtCore import QDateTime, QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkCookie
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from . import color, login, lyrics
+from . import color, login, lyrics, ytsearch
 
 URL = "https://music.youtube.com/"
 UA = "Estela/1.0"  # solo para descargar portadas y miniaturas
@@ -80,6 +80,15 @@ READ_JS = LYRICS_JS + r"""(() => {
     ad: !!document.querySelector('#movie_player.ad-showing'), queue,
     logged: !!(window.ytcfg && ytcfg.get && ytcfg.get('LOGGED_IN')),
     volume: (p => p && p.getVolume ? p.getVolume() : null)(document.getElementById('movie_player')),
+    ctl: (() => {  // estado de me gusta / aleatorio / repetir del player bar (selectores con fallbacks; null = no se encontró)
+      const bar = document.querySelector('ytmusic-player-bar');
+      if (!bar) return null;
+      const lk = bar.querySelector('ytmusic-like-button-renderer'), sh = bar.querySelector('.shuffle');
+      // verificado en vivo (2026-12): bar[repeat-mode]=NONE|ALL|ONE, like-status, .shuffle y .repeat existen; el estado de .shuffle no se pudo ver sin cola
+      const on = (b) => b.getAttribute('aria-pressed') === 'true' || b.classList.contains('active') || b.hasAttribute('active');
+      return {like: lk ? lk.getAttribute('like-status') : null, shuffle: sh ? on(sh) : null,
+              repeat: bar.getAttribute('repeat-mode') || (bar.querySelector('.repeat') ? 'NONE' : null)};
+    })(),
     lyrics: m ? estelaLyrics(m.title + '|' + m.artist, document.hidden || !document.hasFocus()) : ''});
 })()"""
 # Playlists de la biblioteca: InnerTube desde la propia página (misma sesión, sin navegar). runJavaScript no espera
@@ -114,6 +123,11 @@ COMMANDS = {
     "seek": "document.querySelector('video').currentTime = {arg}",
     "queue": "(q => q && (q.querySelector('ytmusic-play-button-renderer') || q).click())"
              "(document.querySelectorAll('ytmusic-player-queue-item')[{arg}])",
+    # botones del player bar (YouTube Music cambia estos selectores sin aviso; si no hay botón, no hace nada)
+    "like": "(b => b && b.click())(document.querySelector('ytmusic-player-bar ytmusic-like-button-renderer #button-shape-like button,"
+            " ytmusic-player-bar ytmusic-like-button-renderer .like'))",
+    "shuffle": "(b => b && b.click())(document.querySelector('ytmusic-player-bar .shuffle'))",
+    "repeat": "(b => b && b.click())(document.querySelector('ytmusic-player-bar .repeat'))",
     # el reproductor de YouTube Music (no el <video>): así su barra de volumen también se mueve
     "volume": "(p => p && p.setVolume && (p.setVolume({arg}), {arg} > 0 && p.unMute && p.unMute()))"
               "(document.getElementById('movie_player'))",
@@ -124,6 +138,16 @@ log = logging.getLogger(__name__)
 
 def _volume(v):
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100 else None
+
+
+def _ctl(c):
+    """{like, shuffle, repeat} del player bar o None (clave opcional: sin ella o con basura, None)."""
+    if not isinstance(c, dict):
+        return None
+    like, rep = c.get("like"), c.get("repeat")
+    return {"like": like if like in ("LIKE", "DISLIKE", "INDIFFERENT") else None,
+            "shuffle": c["shuffle"] if isinstance(c.get("shuffle"), bool) else None,
+            "repeat": rep if rep in ("NONE", "ALL", "ONE") else None}
 
 
 def _runs(node):
@@ -208,7 +232,7 @@ def parse(raw, prev, now):
     ad = bool(raw.get("ad")) or lyrics.is_ad(raw["title"], key[1], key[2], duration)
     return {"title": raw["title"], "artist": key[1], "album": key[2], "duration": duration, "ad": ad,
             "playing": not raw.get("paused", True), "pos": pos, "stamp": time.time(), "stamp_ok": True,
-            "rate": float(raw.get("rate") or 1.0), "color": None, "palette": [], "backdrop": None, "cover": None,
+            "rate": float(raw.get("rate") or 1.0), "ctl": _ctl(raw.get("ctl")), "color": None, "palette": [], "backdrop": None, "cover": None,
             "art_id": None, "art_url": raw.get("art") or "", "volume": _volume(raw.get("volume"))}, prev
 
 
@@ -274,6 +298,7 @@ class Ytm(QObject):
         self.last_queue = None
         self.last_lyrics = None
         self.is_logged, self.pl_ready, self.logging_in = False, False, False
+        self.pending_id, self.loading, self.last_play = None, False, (None, 0.0)
         self._cookies.connect(self._inject)
         for old in glob.glob(os.path.join(self.dir, "tmp*.json")):  # restos de un inicio de sesión interrumpido
             try:
@@ -302,6 +327,8 @@ class Ytm(QObject):
         self.page = QWebEnginePage(profile, view)
         view.setPage(self.page)
         view.load(QUrl(URL))
+        self.loading = True
+        self.page.loadFinished.connect(self._loaded)
         self.store = profile.cookieStore()
         self.win = Window(view, self.toggle_login)
         self.timer.start()
@@ -376,6 +403,27 @@ class Ytm(QObject):
     def play_playlist(self, pid):
         if self.page is not None and pid:
             self.page.load(QUrl(URL + "watch?" + urllib.parse.urlencode({"list": pid})))
+
+    def _loaded(self, ok):
+        """Terminó la carga inicial: si había una canción esperando, se navega a ella."""
+        self.loading = False
+        self.page.loadFinished.disconnect(self._loaded)
+        if self.pending_id:
+            vid, self.pending_id = self.pending_id, None
+            self.page.load(QUrl(URL + "watch?" + urllib.parse.urlencode({"v": vid})))
+
+    def play_video(self, vid):
+        """Reproduce un videoId en la página integrada SIN mostrar su ventana (la crea oculta si no existe)."""
+        now = time.time()
+        if not ytsearch.valid_id(vid) or (vid == self.last_play[0] and now - self.last_play[1] < 3):  # mismo id dos veces seguidas
+            return
+        self.last_play = (vid, now)
+        if self.win is None:
+            self._create()
+        if self.loading:
+            self.pending_id = vid  # se navega en cuanto acabe la carga inicial
+        else:
+            self.page.load(QUrl(URL + "watch?" + urllib.parse.urlencode({"v": vid})))
 
     def search(self, title, artist):
         """Busca una canción dentro de la ventana integrada (sin abrir el navegador)."""

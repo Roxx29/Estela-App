@@ -35,8 +35,20 @@ def _vid(item):
     return None
 
 
-def parse(data):
-    """[(videoId, título, artista, duración s)] en orden de la búsqueda."""
+def _thumb(item):
+    """URL https de la miniatura más grande del elemento (o "")."""
+    for d in _walk(item.get("thumbnail")):
+        th = d.get("thumbnails")
+        if isinstance(th, list):
+            urls = [t.get("url") for t in th if isinstance(t, dict) and isinstance(t.get("url"), str)]
+            urls = [u for u in urls if u.startswith("https://")]
+            if urls:
+                return urls[-1]
+    return ""
+
+
+def cards(data):
+    """[{"id","title","artist","dur" (s),"thumb" (url)}] en orden de la búsqueda."""
     out = []
     for d in _walk(data):
         item = d.get("musicResponsiveListItemRenderer")
@@ -55,9 +67,15 @@ def parse(data):
             m = _DUR.match(p)
             if m:
                 dur = int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
-        artist = next((p for p in parts if p.lower() not in ("canción", "song", "vídeo", "video")), "")
-        out.append((vid, "".join(cols[0]), artist, float(dur)))
+        artist = next((p for p in parts if p.lower() not in ("canción", "song", "vídeo", "video")
+                       and not _DUR.match(p)), "")
+        out.append({"id": vid, "title": "".join(cols[0]), "artist": artist, "dur": float(dur), "thumb": _thumb(item)})
     return out
+
+
+def parse(data):
+    """[(videoId, título, artista, duración s)] en orden de la búsqueda."""
+    return [(c["id"], c["title"], c["artist"], c["dur"]) for c in cards(data)]
 
 
 def pick(results, duration, tol=TOLERANCE):
@@ -68,9 +86,9 @@ def pick(results, duration, tol=TOLERANCE):
     return None
 
 
-def search(title, artist):
-    body = json.dumps({"context": {"client": CLIENT}, "query": f"{title} {artist}".strip(),
-                       "params": SONGS}).encode()
+def _request(query):
+    """Respuesta JSON de la búsqueda de canciones. Fallo de red -> OSError."""
+    body = json.dumps({"context": {"client": CLIENT}, "query": query.strip(), "params": SONGS}).encode()
     req = urllib.request.Request(URL, data=body, method="POST", headers={
         "Content-Type": "application/json", "Origin": "https://music.youtube.com",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
@@ -78,7 +96,16 @@ def search(title, artist):
         raw = r.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
         raise OSError("Respuesta de YouTube Music demasiado grande")
-    return parse(json.loads(raw))
+    return json.loads(raw)
+
+
+def search(title, artist):
+    return parse(_request(f"{title} {artist}"))
+
+
+def cards_for(query):
+    """Tarjetas de la búsqueda libre del usuario. Fallo de red -> OSError."""
+    return cards(_request(query))
 
 
 def find(title, artist, duration):
