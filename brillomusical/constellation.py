@@ -34,7 +34,7 @@ TEXT_TINT = 0.15  # dúos: texto blanco con este poco del color de su voz
 MINI_FLASH, MINI_MIN = 0.2, 0.09  # destello breve al empezar cada trozo cantado de >= 90 ms
 WHITE = (255, 255, 255)
 SEARCHING = "Buscando letra…"
-HELP = "Espacio play/pausa · N/P siguiente/anterior · Mayús+←/→ ±10 s · Ctrl+F busca · , ajustes · M rueda · F pantalla completa · L estilo · B fondo · C carátula · T transición · ←/→ sincronizar · H atajos"
+HELP = "Espacio play/pausa · N/P siguiente/anterior · Mayús+←/→ ±10 s · Ctrl+F busca · , o M menú · F pantalla completa · L estilo · B fondo · C carátula · T transición · ←/→ sincronizar · H atajos"
 FIRST_TIP = "Mueve el ratón abajo para ver los controles. Ctrl+F busca."
 CURSOR_HIDE = 2500  # ms quieto en pantalla completa antes de ocultar el cursor
 # Latido: letra (·alto), mínimo, base de la última fila (·alto), margen izquierdo y anchura máxima (·ancho)
@@ -629,9 +629,7 @@ class LyricsWindow(QWidget):
         elif e.key() == Qt.Key_H:
             self.toast(HELP, 6)
         elif e.key() == Qt.Key_M:
-            self.wheel.toggle()  # abierta con tecla: no se cierra sola hasta que el ratón pase y se vaya
-            self._wheel_frames()
-            self.update()
+            self.open_sheet(1)  # la rueda de arriba se quitó: M abre el menú, como «,»
         elif e.key() == Qt.Key_Escape:
             if self.wheel.target:
                 self.wheel.toggle(False)
@@ -662,12 +660,8 @@ class LyricsWindow(QWidget):
             self.sheet.move(x, y, w, h)
             self.update()
         else:
-            if pn.right > 0.5 and panels.tab_at(x, y, w) is not None:  # ventana estrecha: la rueda no tapa las pestañas
-                if self.wheel.target:
-                    self.wheel.toggle(False)
-                self.wheel.move(-1e4, -1e4, w, now)
-            else:
-                self.wheel.move(x, y, w, now)
+            # ponytail: la rueda de arriba se quitó (pedido del usuario) dejándola aparcada; borrar wheel.py si no vuelve
+            self.wheel.move(-1e4, -1e4, w, now)
         self.dock.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open)
         pn.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open or self.dock.hit(x, y, w, h))
 
