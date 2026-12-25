@@ -118,3 +118,13 @@ def duet(pal, bg, min_contrast=4.5):
         if contrast(c, bg) >= min_contrast:
             return c
     return 255, 255, 255  # ponytail: fondo demasiado claro, el blanco es lo máximo que se puede dar
+
+
+def legible(rgb, bg, min_contrast=4.5):
+    """El color de la portada llevado hacia blanco (fondo oscuro) o negro (fondo claro) hasta leerse sobre `bg`."""
+    to = (0, 0, 0) if _lum(bg) > 0.18 else (255, 255, 255)
+    for k in range(21):
+        c = mix(rgb, to, k / 20)
+        if contrast(c, bg) >= min_contrast:
+            return c
+    return to

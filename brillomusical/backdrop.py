@@ -168,12 +168,14 @@ class Backdrop:
             self.cache_key, self.last_compose = key, now
         scale = 1 + 0.04 * push + 2 * max(abs(shift[0]) / w, abs(shift[1]) / h)
         if self.mode == "beat":
-            scale *= 1 + 0.025 * beat_env + 0.01 * self.energy
+            scale *= 1 + 0.018 * beat_env + 0.01 * self.energy
         target = QRectF(w * (1 - scale) / 2 + shift[0], h * (1 - scale) / 2 + shift[1], w * scale, h * scale)
         p.drawPixmap(target, self.cache, QRectF(self.cache.rect()))
         if self.mode == "beat" and self.tex is not None:
             # compuesto 0,2 más claro; esta capa lo oscurece y el golpe la aclara (sin recomponer cada fotograma)
-            p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, round(255 * max(0.0, 0.2 - 0.15 * beat_env - 0.05 * self.energy))))
+            # la luz llega 40 ms después del empujón (seguimiento): golpe y destello no son el mismo instante
+            light = effects.env(now - self.beat_t - 0.04, 0.06, 0.35)
+            p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, round(255 * max(0.0, 0.2 - 0.15 * light - 0.05 * self.energy))))
         mf = now - self.mode_t0
         if mf < self.mode_fade and self.prev_cache is not None:  # el modo anterior se desvanece encima
             p.setOpacity(1 - mf / self.mode_fade)

@@ -11,7 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRadialGradient
 
 GRAIN_ALPHA, GRAIN_FPS, GRAIN_MAX_PX = 10, 12, 4_000_000  # por encima de ~4 MP el grano cuesta demasiado
-VIGNETTE, VIGNETTE_PAPER, VIGNETTE_FROM, VIGNETTE_BEAT = 0.45, 0.25, 0.55, 0.06
+VIGNETTE, VIGNETTE_PAPER, VIGNETTE_FROM, VIGNETTE_BEAT = 0.45, 0.15, 0.55, 0.06
 BLOOM_MARGIN, BLOOM_BLUR, BLOOM_CACHE = 0.35, 3, 120  # margen (·alto del texto), px del margen ya reducido, entradas
 DRIFT = 6  # px de deriva del fondo (más de 8 marea)
 

@@ -42,6 +42,12 @@ class TestRibbon(unittest.TestCase):
         self.assertEqual(a[2], 0.0)
         self.assertEqual(b[:3], (1.0, 1.0, 1.0))
         self.assertGreater(ribbon.card(3.3)[3], 0.5)  # saliendo
+        # la letra empieza pronto: el rótulo acaba 0,3 s antes; si no da tiempo a leerlo, no hay rótulo
+        self.assertEqual(ribbon.card_end(None), (ribbon.CARD_END, 0.4))
+        self.assertEqual(ribbon.card_end(2.5), (2.2, 0.2))
+        self.assertEqual(ribbon.card_end(1.0), (None, 0.0))
+        self.assertIsNone(ribbon.card(2.3, 2.2))
+        self.assertIsNone(ribbon.card(0.5, None))
 
     def test_aros(self):
         self.assertEqual(ribbon.cone(-1), 1.0)

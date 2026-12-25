@@ -46,6 +46,10 @@ def _smooth(a, b, x):
     return t * t * (3 - 2 * t)
 
 
+def _in_out_cubic(t):
+    return 4 * t ** 3 if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+
+
 def _out_back(t):
     c = 1.70158
     return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2
@@ -76,9 +80,14 @@ def out_time(P):
     return out * P["k"]
 
 
+def _label_lag(i):
+    """Retraso de la etiqueta de la palabra i en Viaje: aparecen en orden de lectura."""
+    return min(0.03 * i, 0.4)
+
+
 def total(P, n=0):
     o, d, i = TIMES[P["style"]]
-    extra = 0.04 * min(n, 20) if P["style"] == "rain" else 0.0
+    extra = 0.04 * min(n, 20) if P["style"] == "rain" else _label_lag(n) if P["style"] == "travel" else 0.0
     return max(out_time(P), (d + i + extra) * P["k"])
 
 
@@ -98,9 +107,9 @@ def out_state(P, t, x, y, i, n, w, h):
         rx, ry = _rot(dx, dy, P["rot"] * u)
         # la palabra se va antes que la estrella: ampliada más de ×1,3 se vería borrosa
         return cx + rx * s, cy + ry * s, s, 1 - _smooth(0.2, 0.8, u), 1 - _smooth(0, 0.35, u), 0.0
-    if style == "swirl":  # espiral hacia el centro
+    if style == "swirl":  # espiral hacia el centro (arranca y frena suave: con u² tardaba en moverse)
         f = (1 - u) ** 1.5
-        rx, ry = _rot(dx, dy, P["dir"] * P["turns"] * 2 * math.pi * u * u)
+        rx, ry = _rot(dx, dy, P["dir"] * P["turns"] * 2 * math.pi * _in_out_cubic(u))
         return cx + rx * f, cy + ry * f, 0.4 + 0.6 * f, 1 - _smooth(0.5, 1, u), 1 - _smooth(0, 0.3, u), 0.0
     if style == "explode":  # anticipación (se encoge un 12 %) y estallido
         tt = t / k
@@ -144,7 +153,8 @@ def in_state(P, t, x, y, i, n, w, h, src=None):
         e = 1 - (1 - v) ** 3
         s = 1 / (1 + 2.33 * (1 - e))
         rx, ry = _rot(dx, dy, -P["rot"] * (1 - e))
-        return cx + rx * s, cy + ry * s, s, _smooth(0, 0.35, v), _smooth(0.35, 0.9, v), 0.0
+        vl = _clamp((t / k - delay - _label_lag(i)) / dur)  # las palabras se encienden en orden de lectura
+        return cx + rx * s, cy + ry * s, s, _smooth(0, 0.35, v), _smooth(0.35, 0.9, vl), 0.0
     if style == "swirl":  # se despliega en espiral con un pequeño rebote (el radio crece antes que el giro)
         e = (1 - (1 - v) ** 3) * (1 + 0.08 * math.sin(math.pi * v))
         # al llegar gira menos que al irse: las estrellas lejanas del centro no dan saltos
@@ -216,6 +226,12 @@ def extras(P, t, old_pts, new_pts, w, h):
                 ang = _hash(j, P["salt"] + 7) * 2 * math.pi
                 dist = (0.1 + 0.5 * _hash(j, P["salt"] + 9)) * h * (1 - (1 - age) ** 2)
                 out.append(("dot", cx + math.cos(ang) * dist, cy + math.sin(ang) * dist, 1.6, 1 - age))
+    elif style == "swirl" and old_pts and tt < TIMES["swirl"][0]:  # estelas: el trozo de espiral de los últimos 35 ms
+        for i, (x, y) in enumerate(old_pts[:30]):
+            x0, y0, _, a0, _, _ = out_state(P, max(0.0, t - 0.035 * k), x, y, i, len(old_pts), w, h)
+            x1, y1, _, a1, _, _ = out_state(P, t, x, y, i, len(old_pts), w, h)
+            if math.hypot(x1 - x0, y1 - y0) > 2:  # largo = velocidad; quietas, sin estela
+                out.append(("line", x0, y0, x1, y1, 0.4 * a1))
     elif style == "dust":
         if tt < 0.9 and old_pts:  # la vieja se deshace en motas que suben (con empuje inicial)
             a = 1 - (1 - tt / 0.9) ** 2

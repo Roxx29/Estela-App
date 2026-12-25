@@ -23,9 +23,10 @@ def decide(reason, mood, stanzas, since):
     return reason in ("drop", "chorus") or stanzas >= EVERY.get(mood, 2)
 
 
-def next_style(styles, cur, seed):
-    """Otro estilo distinto del actual, elegido con la semilla (determinista)."""
-    others = [s for s in styles if s != cur] or list(styles)
+def next_style(styles, cur, seed, recent=()):
+    """Otro estilo distinto del actual y de los recientes (p. ej. los 2 anteriores), elegido con la semilla."""
+    others = ([s for s in styles if s != cur and s not in recent] or [s for s in styles if s != cur]
+              or list(styles))
     return others[seed % len(others)]
 
 
@@ -66,14 +67,15 @@ def clamp(v):
 # --- formas (radio relativo en función del ángulo) ---
 def iris(theta, p, beat=0.0):
     """Radio relativo (de 0 a ~1 de la semidiagonal) del iris: círculo → estrella de 5 → hexágono, girando."""
-    if p < 0.15:  # anticipación: el agujero se cierra un poco antes de abrirse
-        return 0.0
-    q = in_out_cubic((p - 0.15) / 0.85)
+    if p < 0.15:  # anticipación: una pupila de luz se abre un poco y se vuelve a cerrar antes del golpe
+        return 0.03 * math.sin(math.pi * p / 0.15)
+    x = (p - 0.15) / 0.85
+    size, q = out_cubic(x), in_out_cubic(x)  # se abre de golpe y asienta; la forma cambia a su ritmo
     th = theta - math.radians(40) * p
     star = 0.55 + 0.45 * (0.5 + 0.5 * math.cos(5 * th))  # 5 puntas
     hexa = math.cos(math.pi / 6) / math.cos(((th % (math.pi / 3)) - math.pi / 6))  # hexágono
     shape = (1 - 2 * q) * 1 + 2 * q * star if q < 0.5 else (2 - 2 * q) * star + (2 * q - 1) * hexa
-    return 1.25 * q * shape * (1 + 0.06 * beat)
+    return 1.25 * size * shape * (1 + 0.06 * beat)
 
 
 def blob(theta, p, t, energy=0.0, beat=0.0):
@@ -112,5 +114,6 @@ def shard_state(tri, k, p, energy=0.0):
     ang = math.atan2(cy - 0.5, cx - 0.5)
     v = min(1.1, (0.6 + 0.5 * ((k * 7919) % 100) / 100) * (0.7 + 0.6 * energy))  # pantallas por segundo
     spin = (90 + (k * 3571) % 180) * (1 if k % 2 else -1)
-    return (math.cos(ang) * v * t, math.sin(ang) * v * t + 1.8 * t * t, spin * t, 1 - 0.15 * clamp(t / 0.9),
+    f = 1 - math.exp(-2 * t)  # estallido: salen al doble de velocidad y el aire los frena (la gravedad no)
+    return (math.cos(ang) * v * f, math.sin(ang) * v * f + 1.8 * t * t, spin * f, 1 - 0.15 * clamp(t / 0.9),
             1 - clamp((p - 0.6) / 0.4))

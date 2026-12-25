@@ -5,6 +5,7 @@ reutilizan en cada fotograma; solo se anima lo que se mueve.
 """
 import bisect
 import ctypes
+import functools
 import math
 import random
 import threading
@@ -17,7 +18,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QFontInfo, QFontMetricsF, QLine
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from . import (backdrop, color, cover, dock, effects, finish, history, kinetic, layout, loco, lyrics, media, menu_view, neon,
-               nyc, panels, quality, ribbon, search_view, sheet, transitions, ui, wheel, ytm)
+               nyc, panels, quality, ribbon, search_view, sheet, transitions, ui, vistas, wheel, ytm)
 from .color import FALLBACK
 
 # tamaños en fracción de la altura de la ventana: (estrella, texto)
@@ -37,8 +38,16 @@ HELP = "Espacio play/pausa · N/P siguiente/anterior · Mayús+←/→ ±10 s ·
 FIRST_TIP = "Mueve el ratón abajo para ver los controles. Ctrl+F busca."
 CURSOR_HIDE = 2500  # ms quieto en pantalla completa antes de ocultar el cursor
 # Latido: letra (·alto), mínimo, base de la última fila (·alto), margen izquierdo y anchura máxima (·ancho)
-KIN_SIZE, KIN_MIN, KIN_Y, KIN_X, KIN_W = 0.13, 0.08, 0.90, 0.06, 0.88
-NYC_PAD, NYC_RADIUS, NYC_BAND = 0.16, 0.18, 0.07  # Nueva York: margen y radio de la placa (unidades), banda de estación (·alto)
+KIN_SIZE, KIN_MIN, KIN_Y, KIN_X, KIN_W = 0.13, 0.08, 0.80, 0.06, 0.88  # base de la línea a 0,80 (encima del dock)
+# Nueva York: margen y radio de la placa (unidades), franja reservada abajo (·alto; la estación ocupa sus primeros
+# NYC_STRIP y acaba a 0,88 del alto, encima del dock)
+NYC_PAD, NYC_RADIUS, NYC_BAND, NYC_STRIP = 0.16, 0.18, 0.19, 0.07
+
+
+@functools.lru_cache(maxsize=64)
+def _legible(rgb):
+    """Color de etiqueta legible sobre el fondo oscuro teñido de la portada (como mínimo, aclarado un 25 %)."""
+    return color.legible(color.mix(rgb, WHITE, 0.25), color.mix(rgb, (0, 0, 0), 0.8), 4.5)
 
 
 def _out_cubic(t):
@@ -97,6 +106,7 @@ class LyricsWindow(QWidget):
         # lo que se pinta: Automático y Loco empiezan en el principal y cambian después
         self.style = self.style_setting if self.style_setting not in ("auto", "loco") else "constellation"
         self.kin = {}  # Latido: (efecto, fuente) elegidos al aparecer cada línea
+        self.views = {}  # estilos con módulo propio (vistas.py): sus cachés, por estilo
         self.glyphs, self.rib, self.rib_track = {}, None, None  # Cinta: letras sueltas, texto y curva en caché
         self.beat_t = -1e9
         self.beats = deque(maxlen=6)  # golpes recientes: anillos de Latido
@@ -104,6 +114,7 @@ class LyricsWindow(QWidget):
         # Loco: estrofa vista, estrofas desde el último cambio, último cambio, siguiente y transición en curso
         self.loco_k, self.loco_n, self.loco_t, self.loco_last, self.loco_seq = None, 0, -1e9, None, 0
         self.loco_next = self.loco_tr = None
+        self.loco_hist = ()
         self.loco_cache = {}
         self.nyc_bg = settings.value("nyc_bg", "asphalt")
         if self.nyc_bg not in nyc.BGS:
@@ -236,6 +247,7 @@ class LyricsWindow(QWidget):
         self.loco_k, self.loco_n, self.loco_next = None, 0, None  # canción nueva: Loco vuelve a contar
         self.stanza_cache.clear()
         self.kin.clear()
+        self.views.clear()
 
     def set_offset(self, seconds, show=False):
         self.offset = seconds
@@ -346,7 +358,7 @@ class LyricsWindow(QWidget):
         self.update()
 
     def _look(self):
-        key = (self.rgb, self.quality.light, self.style == "ribbon", self.family)
+        key = (self.rgb, self.quality.light, self.style in kinetic.PAPER, self.family)
         if self.look_cache[0] != key:
             self.look_cache = (key, ui.Look(*key))
         return self.look_cache[1]
@@ -477,6 +489,9 @@ class LyricsWindow(QWidget):
             self.nyc_sky = None
             self.neon_pms.clear()
             self.neon_bg = None
+            self.views.clear()
+        else:  # Loco: los estilos con módulo propio son caros en memoria (4K): solo queda la caché del nuevo
+            self.views = {k: v for k, v in self.views.items() if k == style}
         # al volver a Constelación no hay transición desde una estrofa vieja
         self.shown, self.last_items, self.old_items, self.leaving_now = None, [], [], []
         self.update()
@@ -753,6 +768,7 @@ class LyricsWindow(QWidget):
         self.glyphs.clear()
         self.nyc_words.clear()  # Nueva York dibuja cada palabra a 0,3 del alto
         self.neon_pms.clear()
+        self.views.clear()
         self.labels.clear()  # los tamaños de letra dependen de la altura
         self.stanza_cache.clear()  # y la esquina reservada para la tarjeta
         super().resizeEvent(e)
@@ -771,8 +787,8 @@ class LyricsWindow(QWidget):
                 f = QFont("Bahnschrift")  # Windows 10 1709+; si falta, la de siempre
                 if not f.exactMatch():
                     f = QFont(self.family)
-                if kind == "neon":
-                    f.setLetterSpacing(QFont.PercentageSpacing, 104)
+                # "neon": tubo con aire; "heavy": mayúsculas gigantes algo más juntas (-1,5 %)
+                f.setLetterSpacing(QFont.PercentageSpacing, 104 if kind == "neon" else 98.5)
             elif kind == "condensed":  # Cinta: palo seco estrecho y grueso, como el del vídeo de referencia
                 f = QFont("Bahnschrift Condensed")
                 if "Bahnschrift" not in QFontInfo(f).family():
@@ -909,11 +925,11 @@ class LyricsWindow(QWidget):
         w = self.width()
         # acabado: una vez por fotograma, encima del estilo (y de la instantánea de Loco) y debajo de avisos y paneles
         self.finish.draw(p, w, self.height(), now, effects.env(now - self.beat_t, 0.04, 0.22), self.quality.light,
-                         paper=self.style == "ribbon")
+                         paper=self.style in kinetic.FLAT)  # Cartel: plano, viñeta a media fuerza
         self._toast(p, now, w)
         snap = self.snap
         self.panels.draw(p, self.width(), self.height(), now, {
-            "playing": bool(snap) and snap["playing"], "rgb": self.rgb, "paper": self.style == "ribbon",
+            "playing": bool(snap) and snap["playing"], "rgb": self.rgb, "paper": self.style in kinetic.PAPER,
             "style": self.style, "items": self._carousel(), "keep": self.logged, "empty": self._empty(), "thumb": lambda it, side: it["thumb"],
             "label": lambda t, px, bold: self._text_pixmap(t, px, bold, (255, 255, 255), False),
             "beat": effects.env(now - self.beat_t, 0.04, 0.22), "light": self.quality.light})
@@ -938,7 +954,7 @@ class LyricsWindow(QWidget):
             p.setOpacity(0.75 * enter * max(0.0, min(1.0, (self.toast_secs - age) / 0.16)))
             path = QPainterPath()
             path.addRoundedRect(pill, 8, 8)
-            p.fillPath(path, QColor(0, 0, 0, 90 if self.style != "ribbon" else 200))
+            p.fillPath(path, QColor(0, 0, 0, 200 if self.style in kinetic.PAPER else 90))
             p.drawPixmap(QPointF(pill.x() + 12, pill.y() + 6), pm)
             p.setOpacity(1.0)
 
@@ -957,6 +973,8 @@ class LyricsWindow(QWidget):
             return self._ribbon(p, now, w, h)
         if self.style == "nyc":
             return self._nyc(p, now, w, h)
+        if self.style in vistas.VIEWS:
+            return vistas.VIEWS[self.style].paint(self, p, now, w, h)
         if self.bg is None:
             self._build_bg()
         age = now - self.trans_t0  # tiempo desde el último cambio de estrofa
@@ -993,7 +1011,7 @@ class LyricsWindow(QWidget):
             p.restore()
         elif snap and not hero:
             p.setOpacity(0.4)
-            p.drawPixmap(QPointF(16, 10), self._text_pixmap(f"{snap['title']} · {snap['artist']}", 13, False,
+            p.drawPixmap(QPointF(0.06 * w, 0.045 * h), self._text_pixmap(f"{snap['title']} · {snap['artist']}", 13, False,
                                                              (255, 255, 255), False))
             p.setOpacity(1.0)
         if not snap:
@@ -1142,7 +1160,8 @@ class LyricsWindow(QWidget):
         self._speakers(p, w, h, now, beat, pos)
         p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
         # la cinta aparece cuando se va el rótulo (si se entra a mitad de canción, ya está)
-        fade = min(1.0, max(0.0, (pos - ribbon.CARD_END) / 0.4)) if pos < ribbon.CARD_END + 0.4 else 1.0
+        card_end, fade_in = ribbon.card_end(self.lines[0][0] if self.lines else None)
+        fade = 1.0 if card_end is None or pos >= card_end + fade_in else max(0.0, (pos - card_end) / fade_in)
         p.setOpacity(fade)
         if not light:  # sombra suave bajo la cinta: la despega del papel (sobre claro no vale un resplandor)
             sh, box = self._ribbon_shadow(tr, w, h, px)
@@ -1156,7 +1175,7 @@ class LyricsWindow(QWidget):
                 if a is None or ch == " ":
                     continue
                 x, y, ang, u = a
-                c = math.cos(ribbon.twist(u, 0.0 if light else now, beat))
+                c = math.cos(ribbon.twist(u, 0.0 if light else now, 1e9 if light else now - self.beat_t))
                 if abs(c) < 0.08 or (c < 0 and light):  # de canto no se ve; en Ligera, sin reverso
                     continue
                 pm = self._glyph(ch, px, (accent if i == cur else ribbon.INK) if c > 0 else ribbon.BACK)
@@ -1176,7 +1195,7 @@ class LyricsWindow(QWidget):
             self._chevrons(p, w, 0.40 * h, 0.2 * h, pos, 0.0, 0.9 * max(0.0, k))
         if not self.lines and self.status:
             self._message(p, self.status, y=0.86, alpha=0.5, size=0.022 * h, rgb=ribbon.INK)
-        self._ribbon_card(p, pos, w, h, title, snap["artist"])
+        self._ribbon_card(p, pos, w, h, title, snap["artist"], card_end)
 
     def _ribbon_shadow(self, tr, w, h, px):
         """Sombra de la cinta: su curva en trazo ancho, pintada una vez a 1/8 (al ampliarla queda difuminada).
@@ -1318,9 +1337,9 @@ class LyricsWindow(QWidget):
         path.closeSubpath()
         p.fillPath(path, QColor(*ribbon.INK))
 
-    def _ribbon_card(self, p, pos, w, h, title, artist):
+    def _ribbon_card(self, p, pos, w, h, title, artist, end=ribbon.CARD_END):
         """Rótulo al empezar la canción: flechas que cruzan arriba, barra y título letra a letra."""
-        c = ribbon.card(pos)
+        c = ribbon.card(pos, end)
         if c is None:
             return
         arrows, bar, frac, out = c
@@ -1381,7 +1400,7 @@ class LyricsWindow(QWidget):
             seed = zlib.crc32(f"{self.snap['title']}|{k}|{self.loco_seq}".encode())
             kind = loco.pick(reason if reason != "stanza" else self.mood, self.mood, self.loco_last, seed,
                              self.quality.light)
-            self.loco_next = (loco.next_style(kinetic.STYLES, self.style, seed), kind, reason)
+            self.loco_next = (loco.next_style(kinetic.STYLES, self.style, seed, self.loco_hist), kind, reason)
 
     def _loco_begin(self, now):
         """En el mismo fotograma: instantánea del estilo que se va (sin parpadeo) y cambio al nuevo."""
@@ -1395,6 +1414,7 @@ class LyricsWindow(QWidget):
         q.setRenderHint(QPainter.SmoothPixmapTransform)
         self._paint(q, now)
         q.end()
+        self.loco_hist = (self.style, *self.loco_hist[:1])  # con 11 estilos, sin repetir los 2 últimos
         self._apply_style(style)
         self.loco_tr = (kind, now, pm, self.loco_seq, loco.duration(kind, self.mood))  # duración fija al empezar
         self.loco_cache = {}
@@ -1483,7 +1503,7 @@ class LyricsWindow(QWidget):
                     p.drawPixmap(box, pm, QRectF(box.x() * k, box.y() * k, box.width() * k, box.height() * k))
                     p.restore()
         elif kind == "swirl":  # remolino: gira y se hunde en el centro
-            e = loco.in_cubic(loco.clamp((pr - 0.1) / 0.75))
+            e = loco.in_out_cubic(loco.clamp((pr - 0.1) / 0.75))
             p.setOpacity(1 - 0.7 * e if pr < 0.85 else (1 - pr) / 0.15 * 0.3)
             p.translate(c)
             p.rotate(-8 * min(1.0, pr / 0.1) + 540 * e + 20 * beat)
@@ -1532,7 +1552,8 @@ class LyricsWindow(QWidget):
                 p.drawPixmap(full, pm, src)
                 p.restore()
         elif kind == "door":  # puerta: las dos mitades se abren hacia los lados con perspectiva
-            f = loco.in_out_cubic(pr)
+            # 3 % hacia dentro en los primeros 80 ms (anticipación) y apertura rápida que frena
+            f = loco.out_cubic(loco.clamp((pr - 0.08) / 0.92)) - 0.03 * math.sin(math.pi * min(1.0, pr / 0.08))
             for side in (-1, 1):
                 p.save()
                 p.setOpacity(1 - loco.clamp((pr - 0.6) / 0.4))
@@ -1561,7 +1582,8 @@ class LyricsWindow(QWidget):
         else:  # zoom con fundido (Ligera)
             p.setOpacity(1 - pr)
             p.translate(c)
-            p.scale(1 + 0.3 * pr, 1 + 0.3 * pr)
+            z = 1 + 0.3 * loco.in_cubic(pr)
+            p.scale(z, z)
             p.translate(-c)
             p.drawPixmap(full, pm, src)
         p.restore()
@@ -1586,7 +1608,8 @@ class LyricsWindow(QWidget):
             ws = [x.upper() for x in lyrics.words(self.lines[i][1])]
             starts = lyrics.word_times(self.lines, i)
             if k > 0:  # la última de la línea anterior abre el bloque (de ahí viene el paso entre líneas)
-                ws.insert(0, lyrics.words(self.lines[tl[k - 1]][1])[-1].upper())
+                pw = lyrics.words(self.lines[tl[k - 1]][1])  # abre con la protagonista de la anterior (no un coro)
+                ws.insert(0, pw[nyc.hero([False] + [nyc.paren(x) for x in pw]) - 1].upper())
             else:
                 ws.insert(0, title)
             starts.insert(0, min(self.lines[i][0], starts[0]) - 1e-3)  # antes que la primera, siempre
@@ -1594,11 +1617,12 @@ class LyricsWindow(QWidget):
         t_next = (min(self.lines[tl[k + 1]][0], lyrics.word_times(self.lines, tl[k + 1])[0]) - 1e-3
                   if k + 1 < len(tl) else None)
         durs = [max(0.0, min(1.5, b - a)) for a, b in zip(starts, starts[1:] + [t_next or starts[-1] + 1.0])]
-        info = [(aspect(x), d, len(x)) for x, d in zip(ws, durs)]
+        info = [(aspect(x), d, len(x), nyc.paren(x)) for x, d in zip(ws, durs)]
         first = None
         if k > 0:  # mismo alto que tenía al final de la línea anterior: el paso enlaza sin salto
             prev_last = lyrics.word_times(self.lines, tl[k - 1])[-1]
-            first = nyc.size(len(ws[0]), max(0.0, min(1.5, starts[0] - prev_last))) * nyc.HERO
+            # ya cantada: pequeña, que no domine a la que suena (el encuadre en pantalla no cambia: frame la ajusta)
+            first = nyc.size(len(ws[0]), max(0.0, min(1.5, starts[0] - prev_last))) * 0.6
         rects = nyc.place(info, zlib.crc32(f"{title}|{key[0]}".encode()), first)
         nxt = " ".join(lyrics.words(self.lines[tl[k + 1]][1])) if k + 1 < len(tl) else ""
         data = (ws, starts, rects, t_next, starts[0] + 1e-3, key[0], nxt)
@@ -1745,7 +1769,8 @@ class LyricsWindow(QWidget):
         fm = QFontMetricsF(self._font(ref, True, "heavy"))
         ws, starts, rects, t_next, line_start, line, nxt = self._nyc_line(pos, fm)
         view = h * (1 - NYC_BAND)  # la cámara encuadra por encima de la banda de estación
-        cx, cy, sc, others = nyc.camera(pos, starts, rects, t_next, w, view)
+        top = nyc.hero([nyc.paren(x) for x in ws])
+        cx, cy, sc, others = nyc.camera(pos, starts, rects, t_next, w, view, top)
         end = t_next if t_next is not None else line_start + 4.0
         # acercamiento lento que vuelve a 1 al acabar la línea (el paso a la siguiente empieza sin salto)
         sc *= 1 + 0.04 * math.sin(math.pi * min(1.0, max(0.0, (pos - line_start) / max(0.1, end - line_start))))
@@ -1776,19 +1801,18 @@ class LyricsWindow(QWidget):
             p.fillPath(self._nyc_plate(rects, k), plate)
         r = rects[k]
         tw = pos - starts[k]
-        grow = 1.0 if light and tw > 0.08 or k == 0 else 1 - 2 ** (-10 * min(1.0, max(0.0, tw / 0.12)))
-        prev = rects[k - 1] if k else r
-        side = "left" if k and r[0] >= prev[0] + prev[2] - 1e-6 else "top"
+        # la que entra se estampa: cae de 1,35 a 1 en 0,14 s (out_cubic) y aparece en 40 ms
+        st = min(1.0, max(0.0, tw / 0.14)) if k else 1.0
+        stamp, appear = 1 + 0.35 * (1 - st) ** 3, (min(1.0, max(0.0, tw / 0.04)) if k else 1.0)
         box = QRectF(r[0], r[1], r[2], r[3]).adjusted(-NYC_PAD, -NYC_PAD, NYC_PAD, NYC_PAD)
-        beat = 1.0 if light else 1 + 0.02 * effects.env(now - self.beat_t, 0.04, 0.18)
-        cur = QRectF(box.x(), box.y(), box.width() * (grow if side == "left" else 1), box.height() * (grow if side == "top" else 1))
-        p.setOpacity(1.0)
+        beat = (1.0 if light else 1 + 0.02 * effects.env(now - self.beat_t, 0.04, 0.18)) * stamp
+        p.setOpacity(appear)
         p.save()
         p.translate(box.center())
         p.scale(beat, beat)
         p.translate(-box.center())
         path = QPainterPath()
-        path.addRoundedRect(cur, NYC_RADIUS, NYC_RADIUS)
+        path.addRoundedRect(box, NYC_RADIUS, NYC_RADIUS)
         p.fillPath(path, plate)
         p.restore()
         if chorus and d >= 0.29:  # estribillo: borde de neón del color de la línea de metro (se enciende parpadeando)
@@ -1828,15 +1852,12 @@ class LyricsWindow(QWidget):
                 p.translate(box.center())
                 p.scale(beat, beat)
                 p.translate(-box.center())
-                if i:
-                    p.setClipRect(cur)
-                    slide = 0.0 if light else 0.25 * (1 - _out_back(min(1.0, max(0.0, (t - 0.04) / 0.16))))
-                    box.translate(-slide if side == "left" else 0, -slide if side == "top" else 0)
             if r[4]:
                 p.translate(box.center())
                 p.rotate(-90)  # vertical, leyendo hacia arriba
                 box = QRectF(-box.height() / 2, -box.width() / 2, box.height(), box.width())
-            alpha = 1.0 if i == len(rects) - 1 else others
+            alpha = (1.0 if i == top else others) * (appear if i == k else 1.0)
+            alpha *= max(0.0, 1 - (m - 1) / 1.5)  # al atravesar la placa se entra en negro (~0,13 s), no en letras blancas: sin destellos
             if i < k:
                 p.setOpacity(0.55 * alpha)
                 p.drawPixmap(box, pm, QRectF(pm.rect()))
@@ -1860,10 +1881,11 @@ class LyricsWindow(QWidget):
         if not self.lines and self.status:
             self._message(p, self.status, y=0.80, alpha=0.5, size=0.022 * h, rgb=(255, 255, 255))
         if 0 <= d < 0.29:  # drop: la pantalla se invierte un instante
-            a = min(1.0, d / 0.06) if d < 0.15 else max(0.0, 1 - (d - 0.15) / 0.14)
+            # fotosensibilidad: como mucho un 30 % (Ligera 20 %) y 0,1 s de subida, no un destello a pantalla completa
+            a = min(1.0, d / 0.1) if d < 0.15 else max(0.0, 1 - (d - 0.15) / 0.14)
             p.save()
             p.setCompositionMode(QPainter.CompositionMode_Difference)
-            p.fillRect(self.rect(), QColor(255, 255, 255, round(255 * a * (0.6 if light else 1.0))))
+            p.fillRect(self.rect(), QColor(255, 255, 255, round(255 * a * (0.2 if light else 0.3))))
             p.restore()
 
     def _nyc_rain(self, p, w, h, pos):
@@ -1923,9 +1945,9 @@ class LyricsWindow(QWidget):
 
     def _nyc_station(self, p, w, h, snap, accent, nxt):
         """Banda de estación de metro abajo: filete blanco, círculo de línea con la inicial, título y el verso siguiente."""
-        band = NYC_BAND * h
-        y = h - band
-        p.fillRect(QRectF(0, y, w, band), QColor(0, 0, 0))
+        y = h - NYC_BAND * h
+        p.fillRect(QRectF(0, y, w, NYC_BAND * h), QColor(0, 0, 0))
+        band = NYC_STRIP * h
         p.fillRect(QRectF(0, y + 0.12 * band, w, max(2.0, 0.035 * band)), QColor(255, 255, 255))
         d = 0.5 * band
         c = QPointF(0.03 * h + d / 2, y + 0.58 * band)
@@ -1955,7 +1977,7 @@ class LyricsWindow(QWidget):
     def _pulse_color(self, now):
         """Fondo de Latido: el color de la portada, intenso y oscuro para que se lea el blanco; se aclara con el golpe."""
         c = QColor(*self.rgb)
-        lift = (0.14 if now - self.drop_t < 0.3 else 0.08) * effects.env(now - self.beat_t, 0.04, 0.26)
+        lift = (0.10 if now - self.drop_t < 0.3 else 0.08) * effects.env(now - self.beat_t, 0.08, 0.26)
         if self.quality.light:
             lift = min(lift, 0.05)
         c.setHslF(c.hslHueF(), max(0.6, min(0.85, c.hslSaturationF())), max(0.38, min(0.45, c.lightnessF())) + lift)
@@ -2016,10 +2038,9 @@ class LyricsWindow(QWidget):
             for i in row:
                 we = times[i + 1] if i + 1 < len(times) else end
                 tw = pos - times[i]
-                dy, scale, alpha, fill = kinetic.word_state(effect, i, tw, min(we - times[i], 1.5), line_age,
+                # la nueva entra 0,08 s después de que la vieja empiece a subir (FLIP)
+                dy, scale, alpha, fill = kinetic.word_state(effect, i, tw, min(we - times[i], 1.5), line_age - 0.08,
                                                             0.0 if light else energy, 0.0 if light else beat, now)
-                if 0 <= tw < we - times[i] and not light:
-                    scale *= 1 + 0.10 * beat  # la que suena crece con el golpe
                 sung = pos >= we and fill is None
                 pm = self._text_pixmap(words[i], px, True, sung_rgb, False, "heavy") if sung else pms[i]
                 pw, ph = pm.width() / dpr * scale, pm.height() / dpr * scale
@@ -2036,14 +2057,18 @@ class LyricsWindow(QWidget):
                     p.drawPixmap(target, pm, QRectF(pm.rect()))
                     p.restore()
                 x += widths[i] + space
-        # la línea anterior, más pequeña y tenue, encima
+        # la línea anterior encima, al 45 %, sin negrita y tenue. FLIP: en 0,30 s (out_cubic) se encoge desde
+        # su tamaño y sitio de antes (abajo) hasta su hueco, así no desaparece de golpe
         prev = " ".join(lyrics.words(self.lines[idx - 1][1])).upper() if idx > 0 else ""
         if prev:
-            pm = self._text_pixmap(prev, 0.45 * px, True, (255, 255, 255), False, "heavy")
+            pm = self._text_pixmap(prev, px, False, (255, 255, 255), False, "neon")  # a tamaño completo: al encoger, nítida
             pw, ph = pm.width() / dpr, pm.height() / dpr
-            f = min(1.0, KIN_W * w / pw)
-            p.setOpacity(0.25 * min(1.0, max(0.0, line_age / kinetic.LINE_IN)))
-            p.drawPixmap(QRectF(KIN_X * w, top - ph * f - 0.1 * px, pw * f, ph * f), pm, QRectF(pm.rect()))
+            f1 = min(0.45, KIN_W * w / pw)
+            k = _out_cubic(min(1.0, max(0.0, line_age / 0.30)))
+            f = min(1.0, KIN_W * w / pw) + (f1 - min(1.0, KIN_W * w / pw)) * k
+            y0, y1 = KIN_Y * h - ph * min(1.0, KIN_W * w / pw), top - ph * f1 - 0.1 * px
+            p.setOpacity(0.7 + (0.32 - 0.7) * k)
+            p.drawPixmap(QRectF(KIN_X * w, y0 + (y1 - y0) * k, pw * f, ph * f), pm, QRectF(pm.rect()))
         p.setOpacity(1.0)
 
     def _neon_pm(self, text, px, rgb):
@@ -2123,7 +2148,9 @@ class LyricsWindow(QWidget):
             widths = [pm.width() / dpr - 8 for pm in pms]  # sin el margen de 4 px de cada lado
             space = 0.30 * px
             rows = kinetic.wrap(widths, space, 0.84 * avail)
-            if fit in self.kin or (len(rows) <= 2 and max(widths) <= 0.84 * avail) or px < 0.04 * h:
+            # hasta 5 palabras, en una fila (no deja «(OH)» sola abajo); más, como mucho 2
+            if fit in self.kin or (len(rows) <= (1 if len(words) <= 5 else 2) and max(widths) <= 0.84 * avail) \
+                    or px < 0.06 * h:
                 break
             px *= 0.85
         self.kin[fit] = px
@@ -2141,7 +2168,7 @@ class LyricsWindow(QWidget):
             self.kin["neon_st"] = st
         stut = st[idx] if len(st[idx]) == len(times) else neon.stutters(times)
         seed = zlib.crc32(f"{self.snap['title']}|{idx}".encode())
-        draws = []  # (palabra, rectángulo, encendido del tubo, encendido del halo, entrada)
+        draws = []  # (palabra, rectángulo, encendido del tubo, encendido del halo, entrada, calor)
         for r, row in enumerate(rows):
             x = (avail - sum(widths[i] for i in row) - space * (len(row) - 1)) / 2
             for i in row:
@@ -2155,10 +2182,11 @@ class LyricsWindow(QWidget):
                     lit, lit_h = 0.6 * lit, 0.5 * lit_h
                 ph = pms[i].height() / dpr
                 enter = min(1.0, max(0.0, (pos - start - 0.03 * i) / kinetic.LINE_IN))  # tubos apagados, escalonados
-                draws.append((i, QRectF(x - 4, top + r * lh + (lh - ph) / 2, widths[i] + 8, ph), lit, lit_h, enter))
+                draws.append((i, QRectF(x - 4, top + r * lh + (lh - ph) / 2, widths[i] + 8, ph), lit, lit_h, enter,
+                              neon.warm(tw) if stut[i] else 0.0))
                 x += widths[i] + space
         self.neon_rects = [d[1] for d in draws]
-        whites = {i: self._neon_pm(words[i], px, core) for i, _, lit, _, _ in draws if lit > 0.02}
+        whites = {i: self._neon_pm(words[i], px, core) for i, _, lit, *_ in draws if lit > 0.02}
         if not light and h - hy > 8:  # reflejo: el letrero volteado en un lienzo a 1/4, por franjas que ondulan
             rh = int(min(h - hy, 0.30 * h))
             size = QSize(max(1, w // 2), rh)  # mitad de ancho; el alto entero: las franjas se copian sin escalar
@@ -2171,7 +2199,7 @@ class LyricsWindow(QWidget):
             q.scale(size.width() / w, 1)
             q.scale(1, -1.15)  # espejo bajo el horizonte, algo estirado
             q.translate(0, -hy)
-            for i, rect, lit, _, _ in draws:
+            for i, rect, lit, *_ in draws:
                 if i in whites:
                     self.finish.draw_bloom(q, pms[i], rect, tube, 1.5 * lit)
                     q.setOpacity(min(1.0, lit) * 0.8)
@@ -2186,16 +2214,19 @@ class LyricsWindow(QWidget):
             q.end()
             p.setOpacity(0.5)
             for y in range(0, rh, 6):  # franjas de 6 px
-                dx = neon.ripple(y, pos, beat) * (0.3 + 0.7 * y / rh)  # más agitado cuanto más lejos
+                dx = neon.ripple(y, pos, now - self.beat_t) * (0.3 + 0.7 * y / rh)  # más agitado cuanto más lejos
                 p.drawPixmap(QRectF(dx, hy + y, w, 6), refl, QRectF(0, y, size.width(), 6))
             p.setOpacity(1.0)
-        for i, rect, _, lit_h, _ in draws:  # halos: corto e intenso; en Alta, además uno largo y suave
+        for i, rect, _, lit_h, _, hot in draws:  # halos: corto e intenso; en Alta, además uno largo y suave
             g = lit_h ** 1.5 * (1 + 0.25 * beat)  # una palabra ya cantada pierde halo antes que tubo
             if g > 0.01:
+                if hot > 0.01 and not light and i in whites:  # tubo recién encendido: el halo sale blanco caliente
+                    self.finish.draw_bloom(p, whites[i], rect, core, 1.1 * g * hot, 1 + 0.08 * beat)
+                    g *= 1 - 0.6 * hot
                 self.finish.draw_bloom(p, pms[i], rect, tube, 1.8 * g, 1 + 0.08 * beat)
                 if not light and lit_h > 0.7:  # el largo, solo en la que suena (es el dibujo más caro)
                     self.finish.draw_bloom(p, pms[i], rect, tube, 0.7 * g, 1.8 * (1 + 0.08 * beat))
-        for i, rect, lit, _, enter in draws:  # tubos: el color (tenue si está apagado) y encima el núcleo casi blanco
+        for i, rect, lit, _, enter, _ in draws:  # tubos: el color (tenue si está apagado) y encima el núcleo casi blanco
             off = neon.OFF * enter
             p.setOpacity(off + (1 - off) * min(1.0, 2 * lit))  # el color sube enseguida; el blanco, solo a plena luz
             p.drawPixmap(rect, pms[i], QRectF(pms[i].rect()))
@@ -2203,12 +2234,20 @@ class LyricsWindow(QWidget):
                 p.setOpacity(min(1.0, lit) ** 2)
                 p.drawPixmap(rect, whites[i], QRectF(whites[i].rect()))
         prev = " ".join(lyrics.words(self.lines[idx - 1][1])).upper() if idx > 0 else ""
-        if prev:  # la línea anterior, pequeña encima, apagándose con un parpadeo
-            pm = self._neon_pm(prev, 0.42 * px, tube)
+        if prev:  # la línea anterior: FLIP en 0,25 s (out_cubic) de su fila a arriba, de 1 a 0,42, y se apaga con un parpadeo
+            pl = self.model[idx - 1] if idx - 1 < len(self.model) else None
+            ptube = neon.tube(self._voice(pl["agent"]) if pl else tuple(self.rgb))  # el color de su propia voz
+            if layout.stanza_of(self.groups, idx - 1) in self.chorus:
+                ptube = neon.accent(ptube)
+            pm = self._neon_pm(prev, px, ptube)  # a tamaño completo: al encoger, nítida
             pw, ph = pm.width() / dpr, pm.height() / dpr
-            f = min(1.0, 0.84 * avail / pw)
-            p.setOpacity(neon.prev_line(pos - start) * min(1.0, dk))
-            p.drawPixmap(QRectF((avail - pw * f) / 2, top - ph * f - 0.12 * px, pw * f, ph * f), pm, QRectF(pm.rect()))
+            f0 = min(1.0, 0.84 * avail / pw)
+            f1 = min(0.42, f0)
+            k = _out_cubic(min(1.0, max(0.0, (pos - start) / 0.25)))
+            f = f0 + (f1 - f0) * k
+            y = top - ph * f - 0.12 * px  # sale ya por encima de la fila nueva: nunca la pisa
+            p.setOpacity(min(1.0, 2.7 * neon.prev_line(pos - start)) * min(1.0, dk))  # ~2,5:1 de contraste al final
+            p.drawPixmap(QRectF((avail - pw * f) / 2, y, pw * f, ph * f), pm, QRectF(pm.rect()))
         p.setOpacity(1.0)
 
     def _start_transition(self, k, now):
@@ -2320,8 +2359,10 @@ class LyricsWindow(QWidget):
                 p.setPen(QPen(self._color(0.5 * f, rgb), 1.2))
                 p.drawLine(QPointF(pt.x(), pt.y() - it["trail"]), pt)
             age = it.get("age", 1e9) if live else 1e9
+            if it["current"] and live and age < 0:  # aún no suena (dúo: la otra voz va por delante): no es la actual
+                it = dict(it, current=False)
             if it["current"] and live:
-                t = min(1.0, age / FLASH)
+                t = max(0.0, min(1.0, age / FLASH))
                 r *= 0.6 + 0.4 * _out_back(t)  # destello: 0,6 -> 1,15 -> 1
                 if not self.quality.light:
                     self._sparks(p, pt, it["r"] * it["s"], age, it["seed"], f)
@@ -2397,8 +2438,8 @@ class LyricsWindow(QWidget):
         rgb = rgb or tuple(self.rgb)
         if self.duet:  # dúos: texto blanco con un leve tinte; el color va en estrella, halo y líneas
             tinted = color.mix(WHITE, rgb, TEXT_TINT)
-        else:  # color de la portada aclarado un 25 % para no perderse sobre un fondo del mismo tono
-            tinted = color.mix(rgb, WHITE, 0.25)
+        else:  # color de la portada aclarado hasta leerse (4,5:1) sobre un fondo oscuro de su mismo tono
+            tinted = _legible(rgb)
         glow = (rgb if self.duet else True) if current else False
         pm = self._text_pixmap(it["word"], it["font"], current, WHITE if current else tinted, glow)
         dpr = pm.devicePixelRatio()

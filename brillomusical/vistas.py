@@ -1,0 +1,47 @@
+"""Estilos de letra con módulo propio: clave de kinetic.STYLES → módulo con paint(win, p, now, w, h).
+
+Cada módulo pinta todo (fondo incluido) y guarda sus cachés en state(win, clave), que la ventana vacía al
+cambiar de canción, de tamaño o de estilo. La lógica pura (sin Qt) va aparte, con su test.
+"""
+from PySide6.QtCore import QRectF
+
+VIEWS = {}
+
+
+def state(win, key):
+    """Diccionario de cachés del estilo `key` en esta ventana."""
+    return win.views.setdefault(key, {})
+
+
+def status(win, p, rgb=(255, 255, 255)):
+    """Mensajes comunes (sin música, anuncio, sin letra, instrumental). True si ya se pintó y el estilo no sigue."""
+    snap = win.snap
+    if not snap:
+        win._message(p, "Pon música en tu reproductor ♪", rgb=rgb)
+    elif snap["ad"]:
+        win._message(p, "Anuncio · la música vuelve enseguida", rgb=rgb)
+    elif not win.lines:
+        win._message(p, win.status or "♪", rgb=rgb)
+    elif win.in_gap():
+        win._message(p, "♪", rgb=rgb)
+    else:
+        return False
+    return True
+
+
+def blit(p, pm, cx, cy, scale=1.0, alpha=1.0):
+    """Pinta un QPixmap centrado en (cx, cy) con escala y opacidad; devuelve el rectángulo destino."""
+    dpr = pm.devicePixelRatio()
+    w, h = pm.width() / dpr * scale, pm.height() / dpr * scale
+    r = QRectF(cx - w / 2, cy - h / 2, w, h)
+    p.setOpacity(max(0.0, min(1.0, alpha)))
+    p.drawPixmap(r, pm, QRectF(pm.rect()))
+    return r
+
+
+
+# al final: cada vista importa este módulo (state, status, blit); imports explícitos para que PyInstaller los vea
+from . import aurora_view, dust_view, ink_view, poster_view, terminal_view, vinyl_view  # noqa: E402
+
+VIEWS.update(terminal=terminal_view, ink=ink_view, vinyl=vinyl_view, aurora=aurora_view, poster=poster_view,
+             dust=dust_view)

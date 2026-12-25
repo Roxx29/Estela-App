@@ -36,15 +36,18 @@ class TestKinetic(unittest.TestCase):
         self.assertEqual(kinetic.next_style("kinetic"), "ribbon")
         self.assertEqual(kinetic.next_style("ribbon"), "nyc")
         self.assertEqual(kinetic.next_style("nyc"), "neon")
-        self.assertEqual(kinetic.next_style("neon"), "loco")
+        self.assertEqual(kinetic.next_style("neon"), "terminal")
+        self.assertEqual(kinetic.next_style("dust"), "loco")
         self.assertEqual(kinetic.next_style("loco"), "auto")
         self.assertEqual(kinetic.next_style("auto"), "constellation")
 
     def test_estilo_por_genero(self):
         for genre, style in (("Hip-Hop/Rap", "nyc"), ("R&B/Soul", "ribbon"), ("Pop Latino", "kinetic"),
-                             ("K-Pop", "kinetic"), ("Rock", "kinetic"), ("Dance", "neon"), ("Electronic", "neon"),
+                             ("K-Pop", "poster"), ("Rock", "kinetic"), ("Dance", "neon"), ("Electronic", "neon"),
                              ("House", "neon"), ("Disco", "neon"), ("Synth-Pop", "neon"), ("Classical", "constellation"),
-                             ("Singer/Songwriter", "constellation"), ("ALTERNATIVE", "ribbon")):
+                             ("Singer/Songwriter", "ink"), ("ALTERNATIVE", "terminal"), ("Jazz", "vinyl"),
+                             ("Soundtrack", "dust"), ("Ambient", "aurora"), ("Indie Pop", "poster"), ("Indie Rock", "ribbon"),
+                             ("Heavy Metal", "terminal"), ("Folk", "ink"), ("Pop", "kinetic")):
             self.assertEqual(kinetic.style_for(genre), style, genre)
         self.assertIsNone(kinetic.style_for(None))
         self.assertIsNone(kinetic.style_for(""))

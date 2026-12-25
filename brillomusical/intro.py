@@ -38,6 +38,10 @@ def _out(t):
     return 1 - (1 - t) ** 3
 
 
+def _out_back(t, c=2.2):
+    return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2
+
+
 def along(f):
     """Punto del contorno de la estrella a la fracción f de su longitud, empezando por la punta de arriba."""
     pts = STAR + STAR[:1]
@@ -59,12 +63,23 @@ def head(u):
     return along(_ease(_clamp((u - ENTER) / (TRACE - ENTER))))
 
 
-def state(u):
-    """Cuánto va de cada parte en u: contorno trazado, aro, relleno, destello, onda y salida (0..1)."""
+def _pop(u, dur):
+    """Escala del logo en el tac: se encoge un 6 % los 60 ms previos (anticipación) y vuelve con rebote."""
+    pre, post = 0.06 / dur, 0.18 / dur
+    if RING - pre <= u < RING:
+        return 1 - 0.06 * ((u - RING + pre) / pre) ** 2
+    if RING <= u < RING + post:
+        return 0.94 + 0.06 * _out_back((u - RING) / post)
+    return 1.0
+
+
+def state(u, dur=FULL):
+    """Cuánto va de cada parte en u: contorno trazado, aro, relleno, destello, onda, salida (0..1) y escala del tac."""
     return {"traced": _ease(_clamp((u - ENTER) / (TRACE - ENTER))),
             "ring": _out(_clamp((u - TRACE) / (RING - TRACE))),
             "fill": _clamp((u - TRACE) / (RING - TRACE)),
-            "flash": _clamp(1 - abs(u - RING) / 0.06),
+            "flash": (1 - (u - RING) / (0.15 / dur)) ** 2 if 0 <= u - RING < 0.15 / dur else 0.0,  # con la vuelta
+            "pop": _pop(u, dur),
             "wave": _clamp((u - RING) / (1 - RING)),
             "out": _ease(_clamp((u - TAC) / (1 - TAC)))}
 
@@ -125,7 +140,7 @@ class Intro(QWidget):
         if self.t0 is None:
             return
         t = time.monotonic() - self.t0
-        u, st = t / self.dur, state(t / self.dur)
+        u, st = t / self.dur, state(t / self.dur, self.dur)
         w, h = self.width(), self.height()
         r = 0.2 * min(w, h)  # la onda (×2,2) y la entrada (×2,6 en x) caben dentro
         p = QPainter(self)
@@ -160,6 +175,7 @@ class Intro(QWidget):
                     a = i * 2 * math.pi / 18 + 0.3 * (i % 3)
                     d0, d1 = RING_R * (1 + 0.6 * st["wave"]), RING_R * (1 + (0.8 + 0.15 * (i % 4)) * st["wave"])
                     p.drawLine(QPointF(d0 * math.cos(a), d0 * math.sin(a)), QPointF(d1 * math.cos(a), d1 * math.sin(a)))
+        p.scale(st["pop"], st["pop"])  # aro y estrella como un solo objeto
         if st["ring"] > 0:
             g = QLinearGradient(0, -RING_R, 0, RING_R)
             g.setColorAt(0, BLUE)

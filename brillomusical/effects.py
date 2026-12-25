@@ -115,7 +115,8 @@ def noise(x):
 
 
 def fire(u, now):
-    """Intensidad 0..1 de las llamas en u: dos ruidos que se desplazan y un parpadeo de ~10 Hz."""
+    """Intensidad 0..1 de las llamas en u: dos ruidos que se desplazan y un parpadeo suave de ~6 Hz
+    (10 Hz caía en la banda fotosensible)."""
     n = 0.6 * noise(u * 40 + now * 1.6) + 0.4 * noise(u * 97 - now * 3.3)
-    flicker = 0.85 + 0.15 * math.sin(2 * math.pi * 10 * now + u * 60)
+    flicker = 0.9 + 0.1 * math.sin(2 * math.pi * 6 * now + u * 60)
     return max(0.0, min(1.0, (n - 0.3) * 2.2)) * flicker  # contraste alto: lenguas de fuego y huecos

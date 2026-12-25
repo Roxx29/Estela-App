@@ -65,6 +65,20 @@ class TestNyc(unittest.TestCase):
                 self.assertLess(abs(m - prev) / prev, 0.03)
             prev = m
 
+    def test_coro_entre_parentesis_pequeno(self):
+        rects = nyc.place([(3.0, 0.5, 5), (3.0, 0.5, 5), (2.0, 0.5, 4, True)], 1)
+        self.assertLess(rects[2][3], rects[1][3])  # «(OH)» al final: ni protagonista ni la mayor
+
+    def test_zoom_final_a_la_ultima_que_no_es_coro(self):
+        self.assertEqual(nyc.hero([False, False, True, False, True, True]), 3)
+        self.assertEqual(nyc.hero([False, True, True]), 2)  # todas coro: la última
+        self.assertEqual(nyc.hero([False]), 0)
+        rects = nyc.place([(3.0, 0.5, 5), (3.0, 0.5, 5), (2.0, 0.5, 4, True)], 1)
+        starts, t_next = [10.0, 10.3, 10.6], 12.0
+        end = nyc.camera(t_next - 1e-9, starts, rects, t_next, 1600, 900, 1)
+        for a, b in zip(end[:3], nyc.frame(rects[1:2], 1600, 900)):
+            self.assertAlmostEqual(a, b, places=3)
+
     def test_tamanos_y_metro(self):
         self.assertLess(nyc.size(2, 1.0), nyc.size(6, 0.2))  # "me", "por": pequeñas
         self.assertEqual(nyc.mta((240, 240, 240)), (252, 204, 10))  # gris: amarillo taxi

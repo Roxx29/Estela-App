@@ -46,8 +46,15 @@ class TestNeon(unittest.TestCase):
         self.assertEqual(neon.drop(2), 1.0)
         self.assertAlmostEqual(neon.prev_line(0), neon.SUNG)
         self.assertAlmostEqual(neon.prev_line(3), neon.OFF)
-        self.assertLessEqual(abs(neon.ripple(10, 1.0, 0.0)), 3)
-        self.assertLessEqual(abs(neon.ripple(10, 1.0, 1.0)), 7)
+        self.assertLess(neon.prev_line(0.28), neon.prev_line(0.24))  # parpadeo hacia 0,25 s
+        self.assertLessEqual(abs(neon.ripple(10, 1.0)), 3)  # sin golpe
+        self.assertLessEqual(abs(neon.ripple(10, 1.0, 0.0)), 7)
+        # la onda del golpe viaja hacia delante: a los 0,2 s agita la franja 120, no la del horizonte
+        calm = lambda y: abs(neon.ripple(y, 1.0, 0.2) - neon.ripple(y, 1.0))  # noqa: E731
+        self.assertGreater(max(calm(y) for y in range(100, 140)), 1.0)
+        self.assertLess(max(calm(y) for y in range(0, 20)), 0.05)
+        self.assertEqual(neon.warm(0.3), 0.0)
+        self.assertGreater(neon.warm(0.05), 0.4)
 
 
 if __name__ == "__main__":

@@ -142,6 +142,13 @@ class TestConstellationPaint(unittest.TestCase):
         self.assertIsNotNone(self.win.loco_tr)
         self.assertEqual(len(calls), 2)  # la instantánea del estilo que se va no lleva su propia capa
 
+    def test_cada_estilo_tiene_pintura(self):
+        from brillomusical import vistas
+        own = {"constellation", "kinetic", "ribbon", "nyc", "neon"}  # pintados en esta ventana
+        self.assertEqual(set(kinetic.STYLES) - own, set(vistas.VIEWS))
+        self.assertTrue(set(kinetic.STYLE_NAMES) == set(kinetic.STYLES) >= kinetic.FLAT >= kinetic.PAPER)
+        self.assertTrue({s for s, _ in kinetic.GENRES} <= set(kinetic.STYLES))
+
     def test_todos_los_estilos_en_alta_y_ligera(self):
         for setting in ("high", "light"):
             for style in kinetic.STYLES:
@@ -158,7 +165,7 @@ class TestConstellationPaint(unittest.TestCase):
                     win.trans_t0 -= 10  # la transición de estrofa ya terminó: las etiquetas están a la vista
                     win.render(self.pm)
                 # Cinta va sobre papel claro: sombra, no luz. Neón conserva el halo corto del tubo también en Ligera
-                glows = style == "neon" or (setting == "high" and style != "ribbon")
+                glows = style == "neon" or (setting == "high" and style not in kinetic.FLAT)
                 self.assertEqual(bool(blooms), glows, (setting, style))
                 if setting == "high":
                     n, runs = 20, []

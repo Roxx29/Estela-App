@@ -22,6 +22,12 @@ class TestIntro(unittest.TestCase):
         self.assertEqual(intro.state(intro.RING)["flash"], 1.0)  # el tac
         self.assertEqual(intro.state(intro.TAC)["out"], 0.0)
 
+    def test_tac_con_anticipacion(self):
+        antes = intro.RING - 0.03 / intro.FULL
+        self.assertLess(intro.state(antes)["pop"], 1.0)  # se encoge justo antes
+        self.assertEqual(intro.state(antes)["flash"], 0.0)  # el destello llega con la vuelta, no antes
+        self.assertEqual(intro.state(0.3)["pop"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

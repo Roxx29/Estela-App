@@ -20,6 +20,7 @@ class TestLoco(unittest.TestCase):
         for seed in range(20):
             self.assertNotEqual(loco.next_style(styles, "nyc", seed), "nyc")
             self.assertEqual(loco.next_style(styles, "nyc", seed), loco.next_style(styles, "nyc", seed))
+            self.assertNotIn(loco.next_style(styles, "nyc", seed, ("neon", "ribbon")), ("nyc", "neon", "ribbon"))
             for reason in ("drop", "chorus", "intense", "normal", "calm"):
                 k = loco.pick(reason, "normal", "shock", seed)
                 self.assertIn(k, loco.DURATION)

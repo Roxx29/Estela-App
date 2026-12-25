@@ -84,11 +84,22 @@ def drop(dt):
 
 
 def prev_line(age):
-    """Brillo de la línea anterior: se apaga en 0,6 s con un parpadeo final."""
+    """Brillo de la línea anterior: se apaga en 0,6 s con un parpadeo hacia 0,25 s (no se suma a los destellos
+    de la entrada de la nueva, que van en los primeros 0,2 s)."""
     b = SUNG + (OFF - SUNG) * _clamp(age / 0.6)
-    return min(b, 0.4) if 0.10 <= age < 0.16 else b
+    return b * 0.55 if 0.25 <= age < 0.31 else b
 
 
-def ripple(y, pos, beat):
-    """Desplazamiento horizontal (px) de la franja `y` del reflejo; el golpe agita el agua."""
-    return (3 + 4 * beat) * math.sin(2 * math.pi * (0.6 * pos + y / 38))
+def warm(tw):
+    """Calor del tubo recién encendido (1 → 0 en 0,25 s): el halo sale blanco y se tiñe de su color."""
+    return 1 - _out_cubic(_clamp(tw / 0.25)) if tw >= 0 else 0.0
+
+
+def ripple(y, pos, beat_age=1e9):
+    """Desplazamiento horizontal (px) de la franja `y` del reflejo. El golpe (hace beat_age s) es una onda que
+    sale del horizonte y viaja hacia delante a 600 px/s, apagándose en 0,6 s."""
+    calm = 3 * math.sin(2 * math.pi * (0.6 * pos + y / 38))
+    if not 0 <= beat_age < 0.6:
+        return calm
+    amp = 4 * (1 - beat_age / 0.6) * math.exp(-((y - 600 * beat_age) / 40) ** 2)
+    return calm + amp * math.sin(2 * math.pi * (y / 38 - 6 * beat_age))

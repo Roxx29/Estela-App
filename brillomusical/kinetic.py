@@ -5,26 +5,37 @@ saltos y desfase no dan tirones. Los desplazamientos van en "em" (fracción del 
 """
 import math
 
-# "ribbon" con ribbon.py, "nyc" con nyc.py, "neon" con neon.py
-STYLES = ("constellation", "kinetic", "ribbon", "nyc", "neon")
+# "ribbon" con ribbon.py, "nyc" con nyc.py, "neon" con neon.py; los demás desde "terminal", con módulo propio
+# (lógica sin Qt en <estilo>.py y pintura en <estilo>_view.py, registrada en vistas.py)
+STYLES = ("constellation", "kinetic", "ribbon", "nyc", "neon", "terminal", "ink", "vinyl", "aurora", "poster", "dust")
 STYLE_NAMES = {"constellation": "Constelación", "kinetic": "Latido", "ribbon": "Cinta", "nyc": "Nueva York",
-               "neon": "Neón"}
+               "neon": "Neón", "terminal": "Terminal", "ink": "Tinta", "vinyl": "Vinilo", "aurora": "Aurora",
+               "poster": "Cartel", "dust": "Polvo"}
+PAPER = {"ribbon", "ink"}  # fondo claro: acabado, dock y avisos en modo papel
+FLAT = PAPER | {"poster"}  # sin resplandor de luz (papel o color plano)
 # dos efectos por ambiente; cada línea elige uno con su semilla
 EFFECTS = {"calm": ("rise", "sweep"), "normal": ("pop", "wave"), "intense": ("zoom", "fall")}
 LINE_IN = 0.25  # entrada de la línea
-PENDING_ALPHA = 0.35
+PENDING_ALPHA = 0.30  # suena 100 %, cantadas ~55 %, pendientes 30 %
+BEAT = 0.10  # tope del golpe en la palabra que suena (un solo canal)
 
 
 # "auto": el estilo lo decide el género; "loco": salta entre todos según la música (loco.py)
 SETTINGS = ("auto",) + STYLES + ("loco",)
 SETTING_NAMES = {"auto": "Automático (según el género)", **STYLE_NAMES, "loco": "Loco (cambia con la música)"}
-# géneros de iTunes (tienda de EE. UU., en inglés) → estilo; en orden: "hip-hop" y "synth" antes que "pop"
+# géneros de iTunes (tienda de EE. UU., en inglés) → estilo; gana el primero que coincide: lo más concreto
+# primero ("k-pop" antes que "pop", "synth" antes que "pop", "indie pop" antes que "indie")
 GENRES = (("nyc", ("hip-hop", "rap")),
-          ("ribbon", ("r&b", "soul", "jazz", "alternative", "indie", "lo-fi", "funk", "blues")),
+          ("poster", ("k-pop", "j-pop", "indie pop", "electropop", "art pop", "dance pop", "french pop")),
+          ("dust", ("soundtrack", "score", "trap", "dubstep", "drum", "experimental", "idm")),
+          ("terminal", ("metal", "punk", "industrial", "grunge", "hard rock", "emo", "alternative")),
+          ("ribbon", ("r&b", "indie", "lo-fi", "reggae")),  # "R&B/Soul": Cinta
+          ("vinyl", ("jazz", "funk", "blues", "motown", "bossa")),
           ("neon", ("electronic", "dance", "house", "edm", "synth", "disco", "techno", "trance")),
-          ("kinetic", ("pop", "latin", "urbano", "reggaeton", "rock", "metal", "punk")),
-          ("constellation", ("classical", "ambient", "acoustic", "singer/songwriter", "soundtrack", "new age",
-                             "country", "folk", "regional", "christian", "easy listening", "vocal")))
+          ("ink", ("singer/songwriter", "folk", "acoustic", "country", "vocal", "flamenco", "bolero")),
+          ("aurora", ("ambient", "new age", "chill", "meditation", "easy listening")),
+          ("kinetic", ("pop", "latin", "urbano", "reggaeton", "rock")),
+          ("constellation", ("classical", "regional", "christian", "opera", "world", "children")))
 
 
 def next_style(s):
@@ -65,6 +76,10 @@ def _out_cubic(t):
     return 1 - (1 - t) ** 3
 
 
+def _smooth(t):
+    return t * t * (3 - 2 * t)
+
+
 def _out_back(t, c=1.70158):
     return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2
 
@@ -85,17 +100,22 @@ def word_state(effect, i, tw, dur, line_age, energy=0.0, beat=0.0, now=0.0):
     elif effect == "sweep":  # karaoke: se rellena de izquierda a derecha durante la palabra
         fill = _clamp(tw / max(dur, 0.15)) if tw >= 0 else 0.0
         alpha = k
-    elif effect == "pop" and tw >= 0:  # golpe al empezar: 1,25 → 1
-        scale = 1 + 0.25 * (1 - _out_cubic(_clamp(tw / 0.24)))
+    elif effect == "pop" and tw >= 0:  # anticipación 0,94 (50 ms), salto a 1,12 y asiento suave a 1
+        if tw < 0.05:
+            scale = 1 - 0.06 * _smooth(tw / 0.05)
+        elif tw < 0.13:
+            scale = 0.94 + 0.18 * _out_cubic((tw - 0.05) / 0.08)
+        else:
+            scale = 1.12 - 0.12 * _smooth(_clamp((tw - 0.13) / 0.14))
     elif effect == "wave":  # vaivén suave de toda la línea; más amplio con más energía
         dy -= (0.03 + 0.08 * energy) * math.sin(2 * math.pi * 0.5 * now - 0.6 * i)
-    elif effect == "zoom" and tw >= 0:  # impacto: 1,5 → 1 muy rápido
-        z = _clamp(tw / 0.2)
-        scale, alpha = 1 + 0.5 * (1 - z) ** 3, alpha * _clamp(tw / 0.06)
-    elif effect == "fall":  # cascada: cada palabra cae a su sitio, escalonadas
-        f = _clamp((line_age - 0.04 * i) / 0.35)
+    elif effect == "zoom" and tw >= 0:  # impacto: llega de 1,25, se pasa un poco (0,98) y asienta
+        scale = 1.25 - 0.25 * _out_back(_clamp(tw / 0.22), 1.4)
+        alpha *= _clamp(tw / 0.06)
+    elif effect == "fall":  # cascada: cada palabra cae a su sitio, escalonadas (como mucho 0,35 s de espera)
+        f = _clamp((line_age - min(0.06 * i, 0.35)) / 0.35)
         dy -= 0.6 * (1 - _out_back(f))
         alpha *= _clamp(f * 3)
-    if tw >= 0 and tw < dur + 0.1:  # la palabra que suena late con los golpes
-        scale *= 1 + 0.08 * beat * (0.5 + energy)
+    if 0 <= tw < dur + 0.1:  # la palabra que suena late con los golpes (único golpe de escala)
+        scale *= 1 + min(BEAT, 0.07 * beat * (0.5 + energy))
     return dy, scale, alpha, fill

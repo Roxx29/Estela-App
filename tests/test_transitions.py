@@ -77,5 +77,14 @@ class TestPick(unittest.TestCase):
             self.assertIn(tr.pick("auto", seed, "normal", None, special=True), ("explode", "wave"))
 
 
+    def test_viaje_etiquetas_escalonadas_y_estelas_del_remolino(self):
+        P = tr.params("travel", 3, jitter=False)
+        la = [tr.in_state(P, 0.8, 300, 200, i, 12, 1280, 720)[4] for i in (0, 11)]
+        self.assertGreater(la[0], la[1])  # la primera palabra se enciende antes
+        self.assertEqual(tr.in_state(P, tr.total(P, 12), 300, 200, 11, 12, 1280, 720)[4], 1.0)  # al final, todas
+        P = tr.params("swirl", 3, jitter=False)
+        lines = [e for e in tr.extras(P, 0.4, [(200, 200), (900, 500)], [], 1280, 720) if e[0] == "line"]
+        self.assertTrue(lines)
+
 if __name__ == "__main__":
     unittest.main()
