@@ -1419,7 +1419,7 @@ class LyricsWindow(QWidget):
             seed = zlib.crc32(f"{self.snap['title']}|{k}|{self.loco_seq}".encode())
             kind = loco.pick(reason if reason != "stanza" else self.mood, self.mood, self.loco_last, seed,
                              self.quality.light)
-            self.loco_next = (loco.next_style(kinetic.STYLES, self.style, seed, self.loco_hist), kind, reason)
+            self.loco_next = (loco.next_style(kinetic.PUBLISHED, self.style, seed, self.loco_hist), kind, reason)
 
     def _loco_begin(self, now):
         """En el mismo fotograma: instantánea del estilo que se va (sin parpadeo) y cambio al nuevo."""

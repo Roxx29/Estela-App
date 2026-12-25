@@ -25,8 +25,11 @@ PENDING_ALPHA = 0.30  # suena 100 %, cantadas ~55 %, pendientes 30 %
 BEAT = 0.10  # tope del golpe en la palabra que suena (un solo canal)
 
 
-# "auto": el estilo lo decide el género; "loco": salta entre todos según la música (loco.py)
-SETTINGS = ("auto",) + STYLES + ("loco",)
+# publicados: los únicos que ven el menú, la tecla L, el mando, Automático y Loco. Los demás siguen en el código
+# y salen poco a poco: añadir su clave aquí.
+PUBLISHED = ("constellation", "kinetic", "ribbon")
+# "auto": el estilo lo decide el género; "loco": salta entre los publicados según la música (loco.py)
+SETTINGS = ("auto",) + PUBLISHED + ("loco",)
 SETTING_NAMES = {"auto": "Automático (según el género)", **STYLE_NAMES, "loco": "Loco (cambia con la música)"}
 # géneros de iTunes (tienda de EE. UU., en inglés) → estilo; gana el primero que coincide: lo más concreto
 # primero ("k-pop" antes que "pop", "synth" antes que "pop", "indie pop" antes que "indie")
@@ -63,10 +66,10 @@ def next_style(s):
     return SETTINGS[(SETTINGS.index(s) + 1) % len(SETTINGS)] if s in SETTINGS else SETTINGS[0]
 
 
-def style_for(genre):
-    """Estilo para un género de iTunes; None si no hay género o no se reconoce."""
+def style_for(genre, pool=PUBLISHED):
+    """Estilo (de `pool`) para un género de iTunes; None si no hay género o no se reconoce."""
     g = (genre or "").lower()
-    return next((style for style, words in GENRES if any(w in g for w in words)), None) if g else None
+    return next((style for style, words in GENRES if style in pool and any(w in g for w in words)), None) if g else None
 
 
 def pick(seed, mood):

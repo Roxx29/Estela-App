@@ -34,14 +34,19 @@ class TestKinetic(unittest.TestCase):
         self.assertIn(kinetic.pick(7, "raro"), kinetic.EFFECTS["normal"])
         self.assertEqual(kinetic.next_style("constellation"), "kinetic")
         self.assertEqual(kinetic.next_style("kinetic"), "ribbon")
-        self.assertEqual(kinetic.next_style("ribbon"), "nyc")
-        self.assertEqual(kinetic.next_style("nyc"), "neon")
-        self.assertEqual(kinetic.next_style("neon"), "terminal")
-        self.assertEqual(kinetic.next_style("dust"), "tide")
-        self.assertEqual(kinetic.next_style("lava"), "cubes")
-        self.assertEqual(kinetic.next_style("stitch"), "loco")
+        self.assertEqual(kinetic.next_style("ribbon"), "loco")
         self.assertEqual(kinetic.next_style("loco"), "auto")
         self.assertEqual(kinetic.next_style("auto"), "constellation")
+        self.assertEqual(kinetic.next_style("nyc"), "auto")  # oculto: vuelve al principio
+
+    def test_solo_publicados(self):
+        """Menú, tecla L y mando solo ven los publicados; Automático no elige ocultos."""
+        self.assertEqual(kinetic.SETTINGS, ("auto", "constellation", "kinetic", "ribbon", "loco"))
+        self.assertTrue(set(kinetic.PUBLISHED) <= set(kinetic.STYLES))
+        for genre in ("Heavy Metal", "Jazz", "K-Pop", "Hip-Hop/Rap", "Dance", "Folk"):
+            self.assertIn(kinetic.style_for(genre), kinetic.PUBLISHED + (None,), genre)
+        self.assertEqual(kinetic.style_for("Rock"), "kinetic")
+        self.assertEqual(kinetic.style_for("R&B/Soul"), "ribbon")
 
     def test_estilo_por_genero(self):
         for genre, style in (("Hip-Hop/Rap", "nyc"), ("R&B/Soul", "ribbon"), ("Pop Latino", "kinetic"),
@@ -59,7 +64,7 @@ class TestKinetic(unittest.TestCase):
                              ("Holiday", "fireworks"), ("Salsa y Tropical", "fireworks"), ("New Wave", "flap"),
                              ("Classical Crossover", "garden"), ("Baladas y Boleros", "garden"), ("Country", "stitch"),
                              ("Regional Mexicano", "stitch")):
-            self.assertEqual(kinetic.style_for(genre), style, genre)
+            self.assertEqual(kinetic.style_for(genre, kinetic.STYLES), style, genre)
         self.assertIsNone(kinetic.style_for(None))
         self.assertIsNone(kinetic.style_for(""))
         self.assertIsNone(kinetic.style_for("Comedy"))
