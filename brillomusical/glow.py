@@ -19,7 +19,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
-from . import effects
+from . import borde, borde_view, effects
 
 THICK = 60  # px lógicos
 CORE = 3  # núcleo brillante
@@ -30,7 +30,7 @@ MAX_ALPHA = 0.95
 RIBBON_STOPS = 48
 SLOW_MS = 8.0  # si pintar el borde cuesta más de esto de media, se baja a 30 fps
 GAMES = (2, 3)  # SHQueryUserNotificationState: app a pantalla completa / Direct3D a pantalla completa
-MODES = ("static", "breathe", "beat", "spin", "aurora", "flash", "fire", "waves", "rainbow")
+MODES = ("static", "breathe", "beat", "spin", "aurora", "flash", "fire", "waves", "rainbow", "style")
 RIBBON = ("spin", "aurora", "flash", "fire", "waves", "rainbow")
 
 log = logging.getLogger(__name__)
@@ -124,6 +124,11 @@ class Strip(QWidget):
     def paintEvent(self, e):
         t0 = time.perf_counter()
         p = QPainter(self)
+        if self.glow._mode_and_fade(time.monotonic())[0] == "style":
+            self.glow.paint_style(self, p)
+            p.end()
+            self.glow.paint_ms += (time.perf_counter() - t0) * 1000
+            return
         p.setCompositionMode(QPainter.CompositionMode_Source)
         opacity = self.glow.fill(self, p)
         p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
@@ -160,6 +165,11 @@ class Glow:
         self.waves = effects.Waves()
         self.comets = []  # cometas extra del modo Destello: (t0, u0)
         self.sprites = {}
+        self.events = borde.Events()  # golpes, palabras, versos y momentos fuertes
+        self.style = self.prev_style = "constellation"  # estilo de letra activo (modo «Según el estilo»)
+        self.style_t0 = -1e9
+        self.style_cache, self.style_key = {}, None
+        self.style_now, self.style_cols = 0.0, []  # instante y colores con los que se pinta el borde
         self.ticking = False
         self.paint_ms, self.frames_n, self.stat_t, self.half, self.skip = 0.0, 0, time.monotonic(), False, False
         self.slow_periods = 0
@@ -186,6 +196,28 @@ class Glow:
             self.prev_mode, self.mode, self.mode_t0 = self.mode, mode, time.monotonic()
             self._apply_visibility()
 
+    def set_style(self, style):
+        """Estilo de letra que se está viendo: su borde entra con un fundido."""
+        if style != self.style:
+            now = time.monotonic()
+            dt = now - self.style_t0
+            if dt >= MODE_FADE:
+                self.prev_style, self.style_t0 = self.style, now
+            elif dt >= 0.5:  # el anterior ya se veía a medias: se apaga desde su brillo actual
+                self.prev_style, self.style_t0 = self.style, now - 0.5 * (1 - (dt - 0.5) / 0.5)
+            self.style = style  # en la primera mitad aún no se veía: basta con cambiar el que entra
+            if self.mode == "style":
+                self._apply_visibility()
+
+    def word(self, dur):
+        """Se empieza a cantar una palabra que dura `dur` segundos."""
+        self.events.word(time.monotonic(), dur)
+
+    def drop(self):
+        """Momento fuerte de la canción."""
+        self.events.drop(time.monotonic())
+        self.pulse()
+
     def set_enabled(self, on):
         self.enabled = on
         self._apply_visibility()
@@ -200,6 +232,7 @@ class Glow:
         """Golpe de la música: cada modo reacciona a su manera."""
         now = time.monotonic()
         self.beat_t = now
+        self.events.beat(now)
         mode = self.mode
         if mode == "fire":
             self.particles.burst(now, 12, life=(0.8, 1.4), centers=3)  # brasas
@@ -213,6 +246,8 @@ class Glow:
             self.particles.burst(now, 4, centers=1)
 
     def pulse(self):
+        """Verso nuevo (o momento fuerte)."""
+        self.events.line(time.monotonic())
         if self.mode != "beat":
             self.pulse_t = time.monotonic()
             self._apply_visibility()
@@ -244,7 +279,8 @@ class Glow:
     def _busy(self, now):
         """¿Hace falta seguir animando? Sonando siempre (partículas); en pausa solo hasta que todo se calme."""
         return (self._playing() or now - self.t0 < FADE or now - self.mode_t0 < MODE_FADE
-                or now - self.pulse_t < 0.4 or now - self.beat_t < 0.5 or self.part_fade > 0)
+                or now - self.pulse_t < 0.4 or now - self.beat_t < 0.5 or self.part_fade > 0
+                or now - self.style_t0 < MODE_FADE or (self.mode == "style" and self.events.busy(now)))
 
     def _want(self, on):
         if on != self.ticking:
@@ -316,9 +352,66 @@ class Glow:
                 user32.SetWindowPos(int(s.winId()), HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
 
     # --- dibujo ---
-    def _colors(self):
+    def paint_style(self, strip, p):
+        """Borde propio del estilo de letra: halo suave compartido + su dibujo, con fundido al cambiar."""
+        now = time.monotonic()
+        _, fade = self._mode_and_fade(now)
+        style, dt = self.style, now - self.style_t0
+        if dt < MODE_FADE:  # 0,5 s apagando el anterior + 0,5 s encendiendo el nuevo
+            style, k = (self.prev_style, 1 - dt / 0.5) if dt < 0.5 else (self.style, (dt - 0.5) / 0.5)
+            fade *= k
+        level = max(0.0, min(1.0, self.cur[3] * fade))
+        live, light = self._colors(), self.quality.light
+        # en pausa el dibujo se queda como estaba (el vigía repinta cada 2 s y no debe moverlo)
+        if self._busy(now):
+            self.style_now = now
+        # el borde de cada estilo hornea imágenes: cambia de color una sola vez, a mitad de la transición
+        if not self.style_cols or now - self.t0 >= FADE:
+            self.style_cols = live
+        elif now - self.t0 >= FADE / 2:
+            self.style_cols = self._colors(self.target)
+        cols = self.style_cols
+        dpr = strip.devicePixelRatioF()
+        key = (style, light, dpr, self.screen.width(), self.screen.height(),
+               tuple(tuple(round(v * 12) for v in c) for c in cols))
+        if key != self.style_key:  # otro estilo, pantalla o portada: cachés fuera
+            self.style_key = key
+            self.style_cache.clear()
+        base = min(1.0, borde_view.halo(style) * (0.75 + 0.25 * self.energy) + 0.15 * self.events.flash(now))
+        tint = tuple(round(v * 40) for v in live[0])
+        baked = self.style_cache.get(("halo", strip.edge))
+        if baked is None or baked[0] != tint:  # el color con la máscara, horneado: cada fotograma solo se vuelca
+            baked = self.style_cache[("halo", strip.edge)] = (tint, self._halo_pm(strip, live[0], dpr))
+        halo = baked[1]
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(strip.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.setOpacity(base)
+        p.drawPixmap(0, 0, halo)
+        p.setOpacity(1.0)
+        p.save()
+        p.translate(self.screen.x() - strip.x(), self.screen.y() - strip.y())
+        c = borde_view.Ctx(self.style_now, self.screen.width(), self.screen.height(), THICK, cols, self.energy, light,
+                           self.events, self.style_cache, dpr)
+        borde_view.paint(p, style, strip.edge, c)
+        p.restore()
+        if level < 0.999:
+            p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            p.fillRect(strip.rect(), QColor(0, 0, 0, round(255 * level)))
+
+    def _halo_pm(self, strip, rgb, dpr):
+        pm = QPixmap(strip.size() * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(QColor.fromRgbF(*rgb))
+        q = QPainter(pm)
+        q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        q.drawPixmap(0, 0, strip.mask)
+        q.end()
+        return pm
+
+    def _colors(self, hsvl=None):
         """Primario (con su transición) + paleta; si la portada da un solo color, tonos vecinos."""
-        h, s, v, _ = self.cur
+        h, s, v, _ = hsvl or self.cur
         base = colorsys.hsv_to_rgb(h, s, v)
         rest = [tuple(c / 255 for c in rgb) for rgb in self.palette[1:3]]
         while len(rest) < 2:

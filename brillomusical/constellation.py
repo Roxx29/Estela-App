@@ -121,9 +121,11 @@ class LyricsWindow(QWidget):
             self.nyc_bg = "asphalt"
         self.nyc_cache, self.nyc_words, self.gray = None, {}, (None, None)
         self.finish = finish.Finish()  # grano, viñeta y resplandor comunes a todos los estilos
-        self.bloom_k, self.par, self.rib_shadow = 0.0, (0.0, 0.0), None  # resplandor del fotograma, deriva del fondo
+        self.nyc_head = 0.0
+        self.bloom_k, self.par = 0.0, (0.0, 0.0)  # resplandor del fotograma, deriva del fondo
         self.neon_pms, self.neon_refl, self.neon_rects, self.neon_bg = {}, None, [], None  # Neón: palabras, reflejo, fondo
         self.nyc_plates, self.nyc_sky, self.nyc_prev = {}, None, None
+        self.nyc_flat = self.nyc_ghost_pm = None  # fondo de asfalto y bloque anterior, horneados
         self.wheel = wheel.Wheel()
         self.panels = panels.Panels()
         # dock de controles y hoja Buscar / Menú (se pintan encima de todo; cerrados no cuestan nada)
@@ -489,7 +491,7 @@ class LyricsWindow(QWidget):
         self.style = style
         if self.style_setting != "loco":  # en Loco se quedan: volver a Nueva York no da tirones
             self.nyc_words.clear()  # pixmaps grandes de Nueva York: fuera al cambiar de estilo
-            self.nyc_sky = None
+            self.nyc_sky = self.nyc_flat = self.nyc_ghost_pm = None
             self.neon_pms.clear()
             self.neon_bg = None
             self.views.clear()
@@ -783,6 +785,7 @@ class LyricsWindow(QWidget):
         self.bg = self.nebula = None
         self.loco_tr = None  # la instantánea es del tamaño de antes
         self.glyphs.clear()
+        self.nyc_flat = self.nyc_ghost_pm = None
         self.nyc_words.clear()  # Nueva York dibuja cada palabra a 0,3 del alto
         self.neon_pms.clear()
         self.views.clear()
@@ -1115,6 +1118,14 @@ class LyricsWindow(QWidget):
         self._draw(p, items, live=True)
         self._countdown(p, pos)
 
+    @staticmethod
+    def _head(fm):
+        """Lo que la tilde de una mayúscula sobresale por encima del ascent (Bahnschrift: ~0,17 del tamaño).
+
+        Los pixmaps de texto dejan ese margen arriba y abajo: así el centro no se mueve.
+        """
+        return math.ceil(max(0.0, -fm.tightBoundingRect("ÚÑÉÍ").top() - fm.ascent())) + 1
+
     def _glyph(self, ch, px, rgb):
         """Una letra de la Cinta, sin sombra, en caché (se transforma una a una cada fotograma)."""
         key = (ch, round(px), rgb, self.devicePixelRatioF())  # otra pantalla con otra escala: nítidas
@@ -1125,14 +1136,15 @@ class LyricsWindow(QWidget):
             font = self._font(px, True, "condensed")
             fm = QFontMetricsF(font)
             dpr = self.devicePixelRatioF()
-            pm = QPixmap(math.ceil((fm.horizontalAdvance(ch) + 4) * dpr), math.ceil((fm.height() + 4) * dpr))
+            top = 2 + self._head(fm)
+            pm = QPixmap(math.ceil((fm.horizontalAdvance(ch) + 4) * dpr), math.ceil((fm.height() + 2 * top) * dpr))
             pm.setDevicePixelRatio(dpr)
             pm.fill(Qt.transparent)
             q = QPainter(pm)
             q.setRenderHint(QPainter.TextAntialiasing)
             q.setFont(font)
             q.setPen(QColor(*rgb))
-            q.drawText(QPointF(2, 2 + fm.ascent()), ch)
+            q.drawText(QPointF(2, top + fm.ascent()), ch)
             q.end()
             self.glyphs[key] = pm
         return pm
@@ -1194,9 +1206,6 @@ class LyricsWindow(QWidget):
         card_end, fade_in = ribbon.card_end(self.lines[0][0] if self.lines else None)
         fade = 1.0 if card_end is None or pos >= card_end + fade_in else max(0.0, (pos - card_end) / fade_in)
         p.setOpacity(fade)
-        if not light:  # sombra suave bajo la cinta: la despega del papel (sobre claro no vale un resplandor)
-            sh, box = self._ribbon_shadow(tr, w, h, px)
-            p.drawPixmap(box.translated(0, 0.012 * h), sh, QRectF(sh.rect()))
         lo, hi = m_now - anchor, (m_now + length - anchor) if fade > 0 else -1e18  # bajo el rótulo, nada
         for i in range(max(0, bisect.bisect_right(offs, lo) - 1), len(offs)):
             if offs[i] > hi:
@@ -1227,27 +1236,6 @@ class LyricsWindow(QWidget):
         if not self.lines and self.status:
             self._message(p, self.status, y=0.86, alpha=0.5, size=0.022 * h, rgb=ribbon.INK)
         self._ribbon_card(p, pos, w, h, title, snap["artist"], card_end)
-
-    def _ribbon_shadow(self, tr, w, h, px):
-        """Sombra de la cinta: su curva en trazo ancho, pintada una vez a 1/8 (al ampliarla queda difuminada).
-
-        Devuelve la imagen y el rectángulo que ocupa: solo la caja de la curva, no toda la ventana.
-        """
-        if not self.rib_shadow or self.rib_shadow[0] != (w, h):
-            path = QPainterPath(QPointF(*tr[1][0][:2]))
-            for x, y, _ in tr[1][1:]:
-                path.lineTo(x, y)
-            box = path.boundingRect().adjusted(-px, -px, px, px).intersected(QRectF(-px, -px, w + 2 * px, h + 2 * px))
-            pm = QPixmap(max(1, round(box.width() / 8)), max(1, round(box.height() / 8)))
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.Antialiasing)
-            q.scale(pm.width() / box.width(), pm.height() / box.height())
-            q.translate(-box.topLeft())
-            q.strokePath(path, QPen(QColor(0, 0, 0, 22), 0.9 * px, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            q.end()
-            self.rib_shadow = ((w, h), pm, box)
-        return self.rib_shadow[1], self.rib_shadow[2]
 
     def _chevrons(self, p, w, y, bh, pos, shift, alpha=1.0):
         """Franja de flechas ››› de alto bh que avanza una flecha cada 0,4 s."""
@@ -1661,7 +1649,8 @@ class LyricsWindow(QWidget):
         self.nyc_prev = self.nyc_cache[2] if self.nyc_cache and self.nyc_cache[1] is self.lines else None
         self.nyc_cache = (key, self.lines, data)
         self.nyc_plates = {}
-        for x in [x for x in self.nyc_words if x[0] not in ws]:  # se queda la que pasa al bloque nuevo
+        keep = set(ws).union(self.nyc_prev[0] if self.nyc_prev else ())  # el bloque anterior sigue detrás
+        for x in [x for x in self.nyc_words if x[0] not in keep]:
             del self.nyc_words[x]
         return data
 
@@ -1747,23 +1736,43 @@ class LyricsWindow(QWidget):
                 g = self.gray[1]
                 p.drawImage(QRectF(0, 0, w, h), g, QRectF(x * g.width(), y * g.height(), cw * g.width(), ch * g.height()))
                 p.fillRect(self.rect(), QColor(0, 0, 0, 160))  # oscurecida: las placas negras siguen mandando
-            else:
-                grad = QLinearGradient(0, 0, 0, h)
-                grad.setColorAt(0, QColor(40, 40, 43))  # gris asfalto: las placas negras se recortan encima
-                grad.setColorAt(1, QColor(20, 20, 22))
-                p.fillRect(self.rect(), grad)
             # rascacielos al fondo: con cada golpe se encienden dos ventanas y se apagan en 1,5 s
             _, sky, wins, top0 = self._nyc_skyline(w, h)
-            p.drawPixmap(0, top0, sky)
+            lit = self.nyc_bg == "cover" and self.backdrop.tex is not None  # sobre portada no se hornea
+            if lit:
+                p.drawPixmap(0, top0, sky)
+            else:  # asfalto y silueta no cambian: una sola imagen opaca por tamaño
+                dpr = p.device().devicePixelRatioF()
+                if self.nyc_flat is None or self.nyc_flat[0] != (w, h, dpr):
+                    flat = QPixmap(round(w * dpr), round(h * dpr))
+                    flat.setDevicePixelRatio(dpr)
+                    q = QPainter(flat)
+                    q.setRenderHint(QPainter.Antialiasing)  # las ventanas caen en píxeles fraccionarios
+                    grad = QLinearGradient(0, 0, 0, h)
+                    grad.setColorAt(0, QColor(40, 40, 43))  # gris asfalto: las placas negras se recortan encima
+                    grad.setColorAt(1, QColor(20, 20, 22))
+                    q.fillRect(QRectF(0, 0, w, h), grad)
+                    q.drawPixmap(0, top0, sky)
+                    for i, wn in enumerate(wins[::23]):  # unas pocas siempre encendidas
+                        q.fillRect(QRectF(*wn), QColor(255, 214, 120, 28 + (i * 37) % 30))
+                    q.end()
+                    self.nyc_flat = ((w, h, dpr), flat)
+                p.drawPixmap(0, 0, self.nyc_flat[1])
             if wins:
-                for i, wn in enumerate(wins[::23]):  # unas pocas siempre encendidas
-                    p.fillRect(QRectF(*wn), QColor(255, 214, 120, 28 + (i * 37) % 30))
+                if lit:
+                    for i, wn in enumerate(wins[::23]):
+                        p.fillRect(QRectF(*wn), QColor(255, 214, 120, 28 + (i * 37) % 30))
                 for t in self.beats:
                     age = now - t
                     if 0 <= age < 1.5:
                         for j in (0, 1):
                             wn = wins[(int(t * 1000) * 2654435761 + j * 40503) % len(wins)]
                             p.fillRect(QRectF(*wn), QColor(255, 214, 120, round(220 * (1 - age / 1.5))))
+
+    def _nyc_box(self, r):
+        """Donde pintar una imagen de _nyc_word para que las letras caigan en r (las tildes sobresalen)."""
+        extra = r.height() * self.nyc_head
+        return r.adjusted(0, -extra, 0, extra)
 
     def _nyc_word(self, text, px):
         """Palabra blanca sin sombra en caché (se apaga a gris con opacidad, no con otra imagen)."""
@@ -1776,14 +1785,16 @@ class LyricsWindow(QWidget):
             font = self._font(px, True, "heavy")
             fm = QFontMetricsF(font)
             dpr = self.devicePixelRatioF()
-            pm = QPixmap(math.ceil(fm.horizontalAdvance(text) * dpr) + 2, math.ceil(fm.height() * dpr) + 2)
+            top = self._head(fm)
+            self.nyc_head = top / fm.height()
+            pm = QPixmap(math.ceil(fm.horizontalAdvance(text) * dpr) + 2, math.ceil((fm.height() + 2 * top) * dpr) + 2)
             pm.setDevicePixelRatio(dpr)
             pm.fill(Qt.transparent)
             q = QPainter(pm)
             q.setRenderHint(QPainter.TextAntialiasing)
             q.setFont(font)
             q.setPen(QColor(255, 255, 255))
-            q.drawText(QPointF(0, fm.ascent()), text)
+            q.drawText(QPointF(0, top + fm.ascent()), text)
             q.end()
             self.nyc_words[key] = pm
         return pm
@@ -1887,6 +1898,7 @@ class LyricsWindow(QWidget):
                 p.translate(box.center())
                 p.rotate(-90)  # vertical, leyendo hacia arriba
                 box = QRectF(-box.height() / 2, -box.width() / 2, box.height(), box.width())
+            box = self._nyc_box(box)
             alpha = (1.0 if i == top else others) * (appear if i == k else 1.0)
             alpha *= max(0.0, 1 - (m - 1) / 1.5)  # al atravesar la placa se entra en negro (~0,13 s), no en letras blancas: sin destellos
             if i < k:
@@ -1938,24 +1950,34 @@ class LyricsWindow(QWidget):
         if not prev:
             return
         ws, _, rects = prev[:3]
-        cx, cy, sc = nyc.frame(rects, w, view)
-        p.save()
-        p.translate(w / 2, view / 2)
-        p.scale(sc * 1.6, sc * 1.6)
-        p.translate(-cx, -cy)
-        p.setOpacity(0.05)
-        for word, r in zip(ws, rects):
-            pm = self._nyc_word(word, ref)
-            box = QRectF(r[0], r[1], r[2], r[3])
-            if r[4]:
-                p.save()
-                p.translate(box.center())
-                p.rotate(-90)
-                p.drawPixmap(QRectF(-r[3] / 2, -r[2] / 2, r[3], r[2]), pm, QRectF(pm.rect()))
-                p.restore()
-            else:
-                p.drawPixmap(box, pm, QRectF(pm.rect()))
-        p.restore()
+        dpr = p.device().devicePixelRatioF()
+        key = (w, view, dpr)
+        if self.nyc_ghost_pm is None or self.nyc_ghost_pm[0] != key or self.nyc_ghost_pm[1] is not prev:
+            # no se mueve en todo el bloque: se escala una vez, a píxeles de pantalla, y luego solo se vuelca
+            pm = QPixmap(round(w * dpr), math.ceil(view * dpr))  # debajo de view lo tapa la banda de estación
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            cx, cy, sc = nyc.frame(rects, w, view)
+            q.translate(w / 2, view / 2)
+            q.scale(sc * 1.6, sc * 1.6)
+            q.translate(-cx, -cy)
+            q.setOpacity(0.05)
+            for word, r in zip(ws, rects):
+                img = self._nyc_word(word, ref)
+                box = QRectF(r[0], r[1], r[2], r[3])
+                if r[4]:
+                    q.save()
+                    q.translate(box.center())
+                    q.rotate(-90)
+                    q.drawPixmap(self._nyc_box(QRectF(-r[3] / 2, -r[2] / 2, r[3], r[2])), img, QRectF(img.rect()))
+                    q.restore()
+                else:
+                    q.drawPixmap(self._nyc_box(box), img, QRectF(img.rect()))
+            q.end()
+            self.nyc_ghost_pm = (key, prev, pm)
+        p.drawPixmap(0, 0, self.nyc_ghost_pm[2])
 
     def _nyc_title(self, p, r, text, pos):
         """Título de entrada: las letras empiezan separadas y se juntan en 2 s (como en los créditos de cine)."""
@@ -2110,14 +2132,15 @@ class LyricsWindow(QWidget):
             font = self._font(px, False, "neon")
             fm = QFontMetricsF(font)
             pad, dpr = 4, key[3]
-            pm = QPixmap(round((fm.horizontalAdvance(text) + 2 * pad) * dpr), round((fm.height() + 2 * pad) * dpr))
+            top = pad + self._head(fm)
+            pm = QPixmap(round((fm.horizontalAdvance(text) + 2 * pad) * dpr), round((fm.height() + 2 * top) * dpr))
             pm.setDevicePixelRatio(dpr)
             pm.fill(Qt.transparent)
             q = QPainter(pm)
             q.setRenderHint(QPainter.TextAntialiasing)
             q.setFont(font)
             q.setPen(QColor(*rgb))
-            q.drawText(QPointF(pad, pad + fm.ascent()), text)
+            q.drawText(QPointF(pad, top + fm.ascent()), text)
             q.end()
             if len(self.neon_pms) > 150:
                 self.neon_pms.clear()
@@ -2435,13 +2458,14 @@ class LyricsWindow(QWidget):
             fm = QFontMetricsF(font)
             pad = 4
             dpr = self.devicePixelRatioF()
-            pm = QPixmap(round((fm.horizontalAdvance(text) + 2 * pad) * dpr), round((fm.height() + 2 * pad) * dpr))
+            top = pad + self._head(fm)
+            pm = QPixmap(round((fm.horizontalAdvance(text) + 2 * pad) * dpr), round((fm.height() + 2 * top) * dpr))
             pm.setDevicePixelRatio(dpr)
             pm.fill(Qt.transparent)
             q = QPainter(pm)
             q.setRenderHint(QPainter.TextAntialiasing)
             q.setFont(font)
-            base = QPointF(pad, pad + fm.ascent())
+            base = QPointF(pad, top + fm.ascent())
             # sombra horneada (gratis por fotograma): contorno fino + sombra abajo, para fondos claros
             q.setPen(QColor(0, 0, 0, 90))
             for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):

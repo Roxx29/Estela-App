@@ -1,4 +1,5 @@
 """Punto de entrada: bandeja del sistema, brillo, ventana de letras y conexión con SMTC."""
+import bisect
 import colorsys
 import hashlib
 import json
@@ -29,7 +30,7 @@ RETRIES_S = (5, 15, 45)  # sin internet
 PAUSED = 0.4
 DURATION_WAITS = 3  # segundos esperando a que Windows dé la duración
 OFFSET_STEP = 0.25
-MODE_NAMES = (("auto", "Automático (según la música)"), ("static", "Estático"), ("breathe", "Respirar"),
+MODE_NAMES = (("style", "Según el estilo de letra"), ("auto", "Automático (según la música)"), ("static", "Estático"), ("breathe", "Respirar"),
               ("beat", "Al ritmo"), ("spin", "Giratorio"), ("aurora", "Aurora"), ("flash", "Destello"),
               ("fire", "Fuego"), ("waves", "Ondas"), ("rainbow", "Arcoíris"))
 GLOW_FIRST = 8.0  # el borde automático decide a los 8 s de música…
@@ -135,7 +136,7 @@ class Controller(QObject):
         app.aboutToQuit.connect(lambda: self.room.leave(quiet=True))  # antes de parar SMTC: deja la velocidad a 1
         app.aboutToQuit.connect(self.watcher.stop)
         # modo del borde: "auto" decide por canción; uno fijado a mano gana siempre
-        self.manual = self.settings.value("glow_mode", "auto")
+        self.manual = self.settings.value("glow_mode", "style")
         self.line_pulse = self.settings.value("line_pulse", True, type=bool)
         # ambiente de la canción en tiempo real: decide borde, fondo y transiciones en "Automático"
         self.mood = beat.Mood()
@@ -146,7 +147,7 @@ class Controller(QObject):
         self.meter, self.audio_fails, self.audio_on = None, 0, False
         self.audio_t = time.monotonic()
         self.frames.tick.connect(self._frame)  # el audio se lee en el mismo fotograma: sin timer extra
-        self.last_line = None
+        self.last_line = self.last_word = None
         self.line_timer = QTimer(self, interval=100, timeout=self._line_tick)  # pulso aunque la ventana esté cerrada
         self.line_timer.start()
         app.aboutToQuit.connect(self._close_audio)
@@ -623,7 +624,23 @@ class Controller(QObject):
         log.info("Desfase de la letra %s: %+.2f s", key, value)
 
     # --- audio: energía y golpes para todos los modos, y clasificación del modo automático ---
+    def _word_tick(self):
+        """Avisa al borde de cada palabra que empieza a sonar."""
+        win = self.window
+        snap, lines = win.snap, win.lines
+        if self.glow.mode != "style" or not snap or not snap["playing"] or snap["ad"] or not lines:
+            return
+        pos = win.position()
+        i = win.line_index(pos)
+        times = lyrics.word_times(lines, i) if i >= 0 else ()
+        k = bisect.bisect_right(times, pos) - 1
+        if k >= 0 and (i, k) != self.last_word:
+            self.last_word = (i, k)
+            end = times[k + 1] if k + 1 < len(times) else times[k] + 0.6
+            self.glow.word(min(1.5, end - times[k]))
+
     def _frame(self):
+        self._word_tick()
         if not self.audio_on:
             return
         now = time.monotonic()
@@ -663,7 +680,7 @@ class Controller(QObject):
         self.window.set_mood(state)
         if self.mood.pop_drop():  # subida fuerte tras una calma
             log.info("Drop: destello y transición de impacto")
-            self.glow.pulse()
+            self.glow.drop()
             self.window.set_drop()
         if self.manual == "auto":
             if self.glow_pending and self.mood.t >= GLOW_FIRST:
@@ -707,8 +724,9 @@ class Controller(QObject):
             self.meter = None
 
     def _line_tick(self):
+        self.glow.set_style(self.window.style)  # Automático, Loco o a mano: el que se esté viendo
         snap, lines = self.window.snap, self.window.lines
-        idx = self.window.line_index(self.window.position()) if snap and lines and snap["playing"] else None
+        idx = self.window.line_index(self.window.position()) if snap and lines and snap["playing"] and not snap["ad"] else None
         if idx != self.last_line:
             if self.line_pulse and idx is not None and idx >= 0 and lines[idx][1].strip() and self.last_line is not None:
                 self.glow.pulse()
