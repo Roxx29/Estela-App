@@ -395,7 +395,7 @@ class Controller(QObject):
         QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.dirname(resource("x"))), "extension")))
         self.tray.showMessage("Extensión de Chrome", "1. Abre chrome://extensions (o edge://extensions)\n"
                               "2. Activa el Modo de desarrollador\n3. «Cargar descomprimida» y elige la carpeta que se acaba "
-                              "de abrir\n4. Recarga YouTube Music: tu cola aparece en el carrusel")
+                              "de abrir\n4. Recarga YouTube Music: tu cola aparece en «Siguientes»")
 
     def _fullscreen(self):
         self._open()

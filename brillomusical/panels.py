@@ -9,17 +9,21 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QConicalGradient, QFont, QPainterPath, QPen, QRadialGradient
 
+from . import ui
+
 # (acción, icono Segoe MDL2, icono alternativo cuando suena)
 BUTTONS = (("prev", "", None), ("back", "", None), ("play", "", ""),
            ("fwd", "", None), ("next", "", None))
 EDGE_L, EDGE_R = 88.0, 120.0  # px desde el borde que muestran cada panel
 PILL_X, PILL_W, BTN = 16.0, 56.0, 44.0
 STRIP_R, THUMB, BIG, GAP = 16.0, 56.0, 160.0, 12.0
-STRIP_TOP, STRIP_BOTTOM = 100.0, 24.0  # debajo de los avisos y de las pestañas
+STRIP_TOP, STRIP_BOTTOM = 100.0, 36.0  # debajo de los avisos y de las pestañas; abajo cabe el contador
 TABS = ("Siguientes", "Mis playlists", "Sonó antes")
-TAB_Y, TAB_W, TAB_H, TAB_GAP = 62.0, 96.0, 26.0, 4.0
+TAB_Y, TAB_W, TAB_H, TAB_GAP = 55.0, 100.0, 30.0, 2.0
+TAB_R = STRIP_R + 3  # la barra (3 px alrededor) acaba a ras de las miniaturas
 TABS_W = len(TABS) * TAB_W + (len(TABS) - 1) * TAB_GAP
 MAX_ITEMS = 7
+NOW_SLOT = 3  # «Sonó antes»: la que suena ocupa siempre este hueco (con 3 anteriores encima)
 SHOW_T, HOVER_T, LINGER = 0.18, 0.22, 0.6
 HOME = 0.35  # la que suena, sin ratón encima: algo más grande que las demás
 RPM = 200.0  # 33⅓ rpm en grados por segundo
@@ -51,8 +55,8 @@ def button_at(x, y, h):
 
 def tab_at(x, y, w):
     """Pestaña (0..2) bajo el punto, o None."""
-    x0 = w - STRIP_R - TABS_W
-    if not (TAB_Y <= y < TAB_Y + TAB_H and x0 <= x < w - STRIP_R):
+    x0 = w - TAB_R - TABS_W
+    if not (TAB_Y <= y < TAB_Y + TAB_H and x0 <= x < w - TAB_R):
         return None
     i = int((x - x0) // (TAB_W + TAB_GAP))
     return i if x0 + i * (TAB_W + TAB_GAP) + TAB_W > x else None
@@ -92,6 +96,8 @@ def item_at(y, layout):
 class Panels:
     def __init__(self):
         self.tab = 2  # Sonó antes: lo de siempre
+        self.scroll, self.total, self._turn = 0, 0, 0  # «Mis playlists» puede tener más de las que caben
+        self.past = 0  # escuchadas por encima de la que suena
         self.reset()
 
     def reset(self):
@@ -105,6 +111,8 @@ class Panels:
         self.home = None  # índice de la que suena
         self.n, self.keep = 0, False  # keep: el panel se ve aunque no haya canciones (para llegar a las pestañas)
         self.layout = []
+        self.shift = 0.0  # empujón al pasar playlists con la rueda
+        self.tab_x = float(self.tab)  # pastilla de la pestaña elegida (se desliza)
         self.last = None
         self.hint_until = 0.0
         self.animate = True
@@ -119,7 +127,23 @@ class Panels:
             self.leave_r = now
         self.near_l, self.near_r = near_l, near_r
         self.btn = button_at(x, y, h) if self.left > 0.5 else None
-        self.item = item_at(y, self.layout) if self.right > 0.5 and x > w - STRIP_R - BIG - 8 else None
+        self.item = item_at(y, self.layout) if self.right > 0.5 and self.over_strip(x, w) else None
+
+    @staticmethod
+    def over_strip(x, w):
+        return x > w - STRIP_R - BIG - 8
+
+    def wheel(self, dy):
+        """Rueda del ratón sobre la tira (dy = angleDelta: 120 por muesca, + hacia arriba). Solo «Mis playlists»."""
+        if self.tab != 1:
+            return
+        self._turn -= dy
+        steps = int(self._turn / 120)
+        self._turn -= steps * 120
+        old = self.scroll
+        self.scroll = max(0, min(self.total - MAX_ITEMS, self.scroll + steps))
+        if self.animate and self.scroll != old:
+            self.shift = 24.0 if self.scroll > old else -24.0
 
     def press(self, x, y, w, h, now):
         """('control', acción) / ('tab', pestaña) / ('song', índice) / None."""
@@ -129,9 +153,9 @@ class Panels:
             return "control", BUTTONS[b][0]
         t = tab_at(x, y, w) if self.right > 0.5 else None
         if t is not None:
-            self.tab, self.item = t, None
+            self.tab, self.item, self.focus = t, None, None
             return "tab", t
-        if self.right > 0.5 and x > w - STRIP_R - BIG - 8:
+        if self.right > 0.5 and self.over_strip(x, w):
             i = item_at(y, self.layout)
             if i is not None:
                 return "song", i
@@ -139,12 +163,13 @@ class Panels:
 
     def hit(self, x, y, w, h):
         return (self.left > 0.5 and button_at(x, y, h) is not None) or (self.right > 0.5 and (
-            tab_at(x, y, w) is not None or x > w - STRIP_R - BIG - 8 and item_at(y, self.layout) is not None))
+            tab_at(x, y, w) is not None or self.over_strip(x, w) and item_at(y, self.layout) is not None))
 
     def busy(self, now):
         want_l = 1.0 if self.near_l or now < self.hint_until else 0.0
         want_r = 1.0 if (self.near_r or now < self.hint_until) and (self.n or self.keep) else 0.0
         return (self.left != want_l or self.right != want_r or now < self.hint_until or now - self.press_t < 0.25
+                or (self.right > 0 and (self.tab_x != self.tab or self.shift != 0))
                 or (self.item is not None and self.right > 0 and self.animate)  # la ampliada se anima (no en Ligera)
                 or abs(self.amount - (1.0 if self.item is not None else HOME if self.home is not None else 0.0)) > 1e-3
                 or (not self.near_l and self.leave_l is not None and self.left > 0)
@@ -169,7 +194,20 @@ class Panels:
                                 dt, HOVER_T)
         if self.amount == 0:
             self.focus = None
-        self.layout = strip_layout(min(n, MAX_ITEMS), self.focus, _ease(self.amount), h, home)
+        step = min(dt, 1 / 60)  # tras fotogramas parados, desliza igual en vez de saltar
+        self.tab_x += (self.tab - self.tab_x) * min(1.0, step / 0.06)
+        self.shift *= math.exp(-step / 0.05)
+        if abs(self.shift) < 0.5 or self.right == 0 or self.tab != 1:
+            self.shift = 0.0
+        if abs(self.tab - self.tab_x) < 0.01 or self.right == 0:
+            self.tab_x = float(self.tab)
+        n, amount = min(n, MAX_ITEMS), _ease(self.amount)
+        if self.tab == 2 and n:  # huecos fijos: la que suena no salta de sitio al cambiar de canción
+            pad = max(0, NOW_SLOT - (home if home is not None else self.past))
+            focus = None if self.focus is None else self.focus + pad
+            self.layout = strip_layout(max(MAX_ITEMS, pad + n), focus, amount, h, NOW_SLOT)[pad:pad + n]
+        else:  # Siguientes y playlists: lista fija desde arriba
+            self.layout = strip_layout(n, self.focus, amount, h)
 
     # --- dibujo ---
     def draw(self, p, w, h, now, ctx):
@@ -177,11 +215,12 @@ class Panels:
         beat (envolvente 0..1), light (calidad Ligera)."""
         self.animate = not ctx["light"]
         self.home = next((i for i, it in enumerate(ctx["items"]) if it.get("kind") == "now"), None)
+        self.past = sum(it.get("kind") == "past" for it in ctx["items"])
         self.update(now, h, min(len(ctx["items"]), MAX_ITEMS), self.home, ctx["keep"])
         if self.left > 0:
             self._controls(p, h, now, ctx)
         if self.right > 0:
-            self._strip(p, w, now, ctx)
+            self._strip(p, w, h, now, ctx)
 
     def _controls(self, p, h, now, ctx):
         e = _ease(self.left)
@@ -221,7 +260,7 @@ class Panels:
             p.drawText(QRectF(cx - 16, cy - 16, 32, 32), Qt.AlignCenter, alt if alt and ctx["playing"] else glyph)
         p.restore()
 
-    def _strip(self, p, w, now, ctx):
+    def _strip(self, p, w, h, now, ctx):
         e = _ease(self.right)
         p.save()
         p.setOpacity(e)
@@ -230,9 +269,11 @@ class Panels:
         self._tabs(p, w, ctx)
         if not self.layout and ctx["empty"]:
             self._note(p, w, ctx)
+        if self.tab == 1 and self.total > MAX_ITEMS and self.layout:
+            self._more(p, w, h, ctx)
         for i, (cy, s) in enumerate(self.layout):
             it = ctx["items"][i]
-            rect = QRectF(w - STRIP_R - s, cy - s / 2, s, s)
+            rect = QRectF(w - STRIP_R - s, cy + self.shift - s / 2, s, s)
             if i == self.item and s > THUMB + 20:
                 hovered = (it, rect)
                 continue
@@ -252,20 +293,40 @@ class Panels:
         p.restore()
 
     def _tabs(self, p, w, ctx):
+        """Control segmentado: una sola barra y una pastilla que se desliza a la pestaña elegida."""
+        x0 = w - TAB_R - TABS_W
+        bar = QRectF(x0 - 3, TAB_Y - 3, TABS_W + 6, TAB_H + 6)
+        path = QPainterPath()
+        path.addRoundedRect(bar, bar.height() / 2, bar.height() / 2)
+        p.fillPath(path, QColor(20, 20, 20, 225) if ctx["paper"] else QColor(10, 10, 14, 190))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 30), 1))
+        p.drawPath(path)
+        accent = ui.accent(ctx["rgb"])
+        p.setPen(Qt.NoPen if ctx["paper"] else QPen(ui.alpha(accent, 0.9), 1))
+        p.setBrush(QColor(255, 255, 255, 50) if ctx["paper"] else ui.alpha(accent, 0.45))
+        p.drawRoundedRect(QRectF(x0 + self.tab_x * (TAB_W + TAB_GAP), TAB_Y, TAB_W, TAB_H), TAB_H / 2, TAB_H / 2)
+        base = p.opacity()
         for i, name in enumerate(TABS):
-            rect = QRectF(w - STRIP_R - TABS_W + i * (TAB_W + TAB_GAP), TAB_Y, TAB_W, TAB_H)
-            on = i == self.tab
-            path = QPainterPath()
-            path.addRoundedRect(rect, TAB_H / 2, TAB_H / 2)
-            if ctx["paper"]:
-                p.fillPath(path, QColor(20, 20, 20, 235 if on else 150))
-            else:
-                p.fillPath(path, QColor(*ctx["rgb"], 150) if on else QColor(10, 10, 14, 120))
-            pm = ctx["label"](name, 12, on)
+            c = QPointF(x0 + i * (TAB_W + TAB_GAP) + TAB_W / 2, TAB_Y + TAB_H / 2)
+            pm = ctx["label"](name, 12, i == self.tab)
             dpr = pm.devicePixelRatio()
-            p.setOpacity(p.opacity() * (1.0 if on else 0.65))
-            p.drawPixmap(QPointF(rect.center().x() - pm.width() / dpr / 2, rect.center().y() - pm.height() / dpr / 2), pm)
-            p.setOpacity(_ease(self.right))
+            p.setOpacity(base * (1.0 if i == self.tab else 0.7))
+            p.drawPixmap(QPointF(c.x() - pm.width() / dpr / 2, c.y() - pm.height() / dpr / 2), pm)
+        p.setOpacity(base)
+
+    def _more(self, p, w, h, ctx):
+        """Bajo la tira: cuáles se ven de todas (se pasan con la rueda del ratón)."""
+        pm = ctx["label"](f"{self.scroll + 1}–{self.scroll + len(self.layout)} de {self.total} · desplaza para ver más", 11, False)
+        dpr = pm.devicePixelRatio()
+        tw, th = pm.width() / dpr, pm.height() / dpr
+        cy, s = self.layout[-1]
+        y = min(cy + s / 2 + 8, h - th - 8)  # sin salirse por abajo
+        pill = QRectF(w - STRIP_R - tw - 16, y, tw + 16, th + 4)
+        path = QPainterPath()
+        path.addRoundedRect(pill, pill.height() / 2, pill.height() / 2)
+        p.fillPath(path, QColor(20, 20, 20, 225) if ctx["paper"] else QColor(10, 10, 14, 190))
+        p.drawPixmap(QPointF(pill.x() + 8, pill.y() + 2), pm)
 
     def _note(self, p, w, ctx):
         """Aviso corto cuando la pestaña no tiene nada que mostrar."""

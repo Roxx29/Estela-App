@@ -28,6 +28,8 @@ URL = "https://music.youtube.com/"
 UA = "Estela/1.0"  # solo para descargar portadas y miniaturas
 POLL_MS = 500
 GONE_AFTER = 5.0
+PL_TRIES = 60  # lecturas (30 s) sin respuesta antes de dejar de decir «Cargando…»
+OUT_READS = 6  # lecturas seguidas «sin sesión» (3 s) para creérselo: al cambiar de página parpadea
 FRESH = 1.0  # tras cambiar de canción, la duración del <video> aún puede ser la anterior
 # selectores de YouTube Music (cambian sin aviso: si algo deja de ir, es aquí)
 LYRICS_JS = r"""// Letra de la pestaña "Letra" de YouTube Music (con licencia de Google), una vez por canción. Si la pestaña
@@ -78,7 +80,7 @@ READ_JS = LYRICS_JS + r"""(() => {
     pos: v ? v.currentTime : 0, duration: v && isFinite(v.duration) ? v.duration : 0,
     paused: v ? v.paused : true, rate: v ? v.playbackRate : 1,
     ad: !!document.querySelector('#movie_player.ad-showing'), queue,
-    logged: !!(window.ytcfg && ytcfg.get && ytcfg.get('LOGGED_IN')),
+    logged: window.ytcfg && ytcfg.get && ytcfg.get('LOGGED_IN') !== undefined ? !!ytcfg.get('LOGGED_IN') : null,  // null: aún cargando
     volume: (p => p && p.getVolume ? p.getVolume() : null)(document.getElementById('movie_player')),
     ctl: (() => {  // estado de me gusta / aleatorio / repetir del player bar (selectores con fallbacks; null = no se encontró)
       const bar = document.querySelector('ytmusic-player-bar');
@@ -298,6 +300,7 @@ class Ytm(QObject):
         self.last_queue = None
         self.last_lyrics = None
         self.is_logged, self.pl_ready, self.logging_in = False, False, False
+        self.outs, self.pl_tries, self.pl_seen = 0, 0, False
         self.pending_id, self.loading, self.last_play = None, False, (None, 0.0)
         self._cookies.connect(self._inject)
         for old in glob.glob(os.path.join(self.dir, "tmp*.json")):  # restos de un inicio de sesión interrumpido
@@ -398,6 +401,8 @@ class Ytm(QObject):
             self.store.deleteAllCookies()
             self.page.load(QUrl(URL))
         self.pl_ready = False
+        if self.is_logged:
+            self._set_logged(False)  # lo pidió el usuario: sin esperar
 
     def refresh_playlists(self):
         if self.page is not None and self.is_logged:
@@ -438,9 +443,16 @@ class Ytm(QObject):
         self.page.runJavaScript(READ_JS, 0, self._on_read)
 
     def _on_playlists(self, text):
+        if not self.is_logged:
+            return
         if text:
-            self.pl_ready = True
+            self.pl_ready, self.pl_seen = True, True
             self.playlists.emit(parse_playlists(text))
+            return
+        self.pl_tries += 1
+        if self.pl_tries == PL_TRIES and not self.pl_seen:  # se sigue reintentando; si llegan, aparecen
+            log.warning("YouTube Music integrado: las playlists no llegan")
+            self.playlists.emit([])
 
     def _on_read(self, text):
         try:
@@ -448,14 +460,11 @@ class Ytm(QObject):
         except ValueError:
             raw = None
         now = time.time()
-        logged = bool((raw or {}).get("logged"))
-        if logged != self.is_logged:
-            self.is_logged, self.pl_ready = logged, False
-            log.info("YouTube Music integrado: %s", "con sesión" if logged else "sin sesión")
-            self.win.set_logged(logged)
-            self.logged.emit(logged)
-            if not logged:
-                self.playlists.emit(None)
+        logged = (raw or {}).get("logged")  # None: la página se está cargando y no dice nada
+        if logged is not None:
+            self.outs = 0 if logged else self.outs + 1
+            if logged != self.is_logged and (logged or self.outs >= OUT_READS):
+                self._set_logged(logged)
         if logged and not self.pl_ready:
             self.page.runJavaScript(PLAYLISTS_JS, 0, self._on_playlists)
         snap, self.prev = parse(raw, self.prev, now)
@@ -471,9 +480,19 @@ class Ytm(QObject):
             self.last_lyrics = text
             self.lyrics.emit(snap["title"], snap["artist"], text)
         queue = (raw or {}).get("queue") or []
-        if queue != self.last_queue:
+        # con la página recargando (al poner una playlist) se conserva la cola que había
+        if (queue or snap or self.gone) and queue != self.last_queue:
             self.last_queue = queue
             self.queue.emit(queue)
+
+    def _set_logged(self, logged):
+        self.is_logged, self.pl_ready = logged, False
+        self.pl_tries, self.pl_seen = 0, False
+        log.info("YouTube Music integrado: %s", "con sesión" if logged else "sin sesión")
+        self.win.set_logged(logged)
+        self.logged.emit(logged)
+        if not logged:
+            self.playlists.emit(None)
 
     def _art(self, snap):
         """Colores, fondo y carátula de la portada (descargada una vez por URL, fuera del hilo de Qt)."""

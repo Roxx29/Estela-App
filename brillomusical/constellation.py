@@ -372,12 +372,12 @@ class LyricsWindow(QWidget):
     def _empty(self):
         """Aviso de la pestaña si no tiene nada que mostrar."""
         if self.panels.tab == 0:
-            return "No hay siguientes"
+            return "Aún no hay canciones en cola"
         if self.panels.tab == 1:
             if not self.logged:
-                return "Inicia sesión en la bandeja de Estela"
-            return "Cargando tus playlists…" if self.playlists is None else "Sin playlists"
-        return None
+                return "Pulsa , y entra en Cuenta para iniciar sesión"
+            return "Cargando tus playlists…" if self.playlists is None else "No encontré playlists en tu cuenta"
+        return "Aquí verás lo que ya sonó"
 
     def _carousel(self):
         """Lo escuchado arriba, la que suena en el medio y la cola abajo, listo para pintar."""
@@ -386,7 +386,10 @@ class LyricsWindow(QWidget):
         playing = items[0] if items and self.snap and not self.snap["ad"] else None  # sin música no hay "suena ahora"
         tab = self.panels.tab
         if tab == 1:
-            rows = [("playlist", it, it["id"]) for it in self.playlists or []]
+            pn, lists = self.panels, self.playlists or []
+            pn.total = len(lists)
+            pn.scroll = max(0, min(pn.scroll, pn.total - panels.MAX_ITEMS))
+            rows = [("playlist", it, it["id"]) for it in lists[pn.scroll:pn.scroll + panels.MAX_ITEMS]]
         else:  # Siguientes: la que suena y la cola; Sonó antes: lo escuchado, la que suena y las siguientes
             rows = history.carousel([] if tab == 0 else items[1:] if playing else items, playing, self.queue,
                                     panels.MAX_ITEMS - 1 if tab == 0 else 3)
@@ -405,8 +408,8 @@ class LyricsWindow(QWidget):
             got = self.qthumbs[url] = img if not img.isNull() else None
         elif url not in self.qthumbs and url.startswith("https://"):
             self.qthumbs[url] = False  # en camino
-            if len(self.qthumbs) > 100:
-                self.qthumbs.clear()
+            while len(self.qthumbs) > 200:  # fuera las más viejas; vaciarlo entero las hacía parpadear
+                del self.qthumbs[next(iter(self.qthumbs))]
 
             def work():
                 try:
@@ -641,20 +644,30 @@ class LyricsWindow(QWidget):
         x, y, now = e.position().x(), e.position().y(), time.monotonic()
         pn, w, h = self.panels, self.width(), self.height()
         before = (self.wheel.near, self.wheel.hover, pn.near_l, pn.near_r, pn.btn, pn.item, self.dock.near)
-        sheet_open = self.sheet.open
-        if sheet_open:
-            self.sheet.move(x, y, w, h)
-            self.update()
-        if not sheet_open:
-            self.wheel.move(x, y, w, now)
-        self.dock.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open)
-        pn.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open or self.dock.hit(x, y, w, h))
+        self._hover(x, y, now)
         self._wheel_frames()
         if self.isFullScreen():
             self.unsetCursor()
             self.cursor_timer.start()
         if (self.wheel.near, self.wheel.hover, pn.near_l, pn.near_r, pn.btn, pn.item, self.dock.near) != before and not self.animating:
             self.update()  # sonando ya repinta el reloj
+
+    def _hover(self, x, y, now):
+        """Reparte la posición del ratón entre la hoja, la rueda, el dock y los paneles."""
+        pn, w, h = self.panels, self.width(), self.height()
+        sheet_open = self.sheet.open
+        if sheet_open:
+            self.sheet.move(x, y, w, h)
+            self.update()
+        else:
+            if pn.right > 0.5 and panels.tab_at(x, y, w) is not None:  # ventana estrecha: la rueda no tapa las pestañas
+                if self.wheel.target:
+                    self.wheel.toggle(False)
+                self.wheel.move(-1e4, -1e4, w, now)
+            else:
+                self.wheel.move(x, y, w, now)
+        self.dock.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open)
+        pn.move(x, y, w, h, now, block=bool(self.wheel.target) or sheet_open or self.dock.hit(x, y, w, h))
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -694,6 +707,10 @@ class LyricsWindow(QWidget):
     def wheelEvent(self, e):
         if self.sheet.open:
             self.sheet.wheel(e.angleDelta().y())
+            self._wheel_frames()
+            self.update()
+        elif self.panels.right > 0.5 and self.panels.over_strip(e.position().x(), self.width()):
+            self.panels.wheel(e.angleDelta().y())
             self._wheel_frames()
             self.update()
 
@@ -944,10 +961,23 @@ class LyricsWindow(QWidget):
             self.toast("Calidad ligera para ir más fluido", 3)
             self.quality_changed.emit(self.quality.setting)
 
+    def _toast_lines(self, max_w):
+        """El aviso en las líneas que quepan, cortando por « · » (la lista de atajos no cabe en una)."""
+        fm = QFontMetricsF(self._font(13, False))
+        lines = []
+        for part in self.toast_text.split(" · "):
+            if lines and fm.horizontalAdvance(f"{lines[-1]} · {part}") <= max_w:
+                lines[-1] += f" · {part}"
+            else:
+                lines.append(part)
+        return lines
+
     def _toast(self, p, now, w):
         if now - self.toast_t < self.toast_secs and self.wheel.open == 0:  # aviso (con la rueda, su etiqueta) en una pastilla oscura (legible sobre portadas claras)
-            pm = self._text_pixmap(self.toast_text, 13, False, (255, 255, 255), False)
-            tw, th = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
+            pms = [self._text_pixmap(t, 13, False, (255, 255, 255), False) for t in self._toast_lines(w - 48)]
+            dpr = pms[0].devicePixelRatio()
+            tw, lh = max(pm.width() for pm in pms) / dpr, pms[0].height() / dpr
+            th = lh * len(pms)
             age = now - self.toast_t
             enter = _out_cubic(min(1.0, age / 0.2))  # entra 200 ms (8 px) y sale en los últimos 160 ms
             pill = QRectF(w - tw - 16 - 12, 16 - 6 - 8 * (1 - enter), tw + 24, th + 12)
@@ -955,7 +985,8 @@ class LyricsWindow(QWidget):
             path = QPainterPath()
             path.addRoundedRect(pill, 8, 8)
             p.fillPath(path, QColor(0, 0, 0, 200 if self.style in kinetic.PAPER else 90))
-            p.drawPixmap(QPointF(pill.x() + 12, pill.y() + 6), pm)
+            for i, pm in enumerate(pms):
+                p.drawPixmap(QPointF(pill.x() + 12, pill.y() + 6 + i * lh), pm)
             p.setOpacity(1.0)
 
     def _overlay(self, p, now, w, h):

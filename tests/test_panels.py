@@ -40,9 +40,9 @@ class TestPanels(unittest.TestCase):
         w, h = 1000, 720
         pn = panels.Panels()
         self.assertEqual(pn.tab, 2)  # de serie: Sonó antes
-        self.assertEqual([panels.tab_at(w - panels.STRIP_R - panels.TABS_W + 5 + i * (panels.TAB_W + panels.TAB_GAP),
+        self.assertEqual([panels.tab_at(w - panels.TAB_R - panels.TABS_W + 5 + i * (panels.TAB_W + panels.TAB_GAP),
                                         panels.TAB_Y + 5, w) for i in range(3)], [0, 1, 2])
-        self.assertIsNone(panels.tab_at(w - panels.STRIP_R - panels.TABS_W + panels.TAB_W + 1, panels.TAB_Y + 5, w))  # hueco
+        self.assertIsNone(panels.tab_at(w - panels.TAB_R - panels.TABS_W + panels.TAB_W + 1, panels.TAB_Y + 5, w))  # hueco
         self.assertIsNone(panels.tab_at(w - 5, panels.TAB_Y + 5, w))
         self.assertIsNone(panels.tab_at(w - 100, panels.TAB_Y + panels.TAB_H + 1, w))
         now = 1.0

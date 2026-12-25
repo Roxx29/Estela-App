@@ -1,16 +1,17 @@
 """Vista del Menú de la hoja de Estela: el árbol del QMenu de la bandeja, pintado con el kit de ui.py.
 
-Cuatro pestañas (Cuenta, Borde, Letra, App) con subrayado deslizante. El árbol llega ya hecho (`tree_fn`) y se
+Cuatro pestañas (Cuenta, Borde, Letra, App) en una barra segmentada. El árbol llega ya hecho (`tree_fn`) y se
 pinta de forma genérica: check suelto = fila con interruptor; submenú de radios = sección + chips con indicador
-deslizante; submenú de botones = fila de botones; botón suelto = fila con chevron. Sin widgets: todo con QPainter.
+deslizante (con 12 o más, rejilla alfabética y arriba los modos); submenú de botones = fila de botones; botón suelto = fila con chevron. Sin widgets: todo con QPainter.
 
 Coordenadas en píxeles lógicos de la ventana. `wheel(dy)`: dy > 0 baja el contenido (px).
 """
 import math
 import re
+import unicodedata
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPen
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPen
 
 from . import ui
 
@@ -25,14 +26,16 @@ TAB_OF = {
     "Calidad": 3, "Animación de inicio": 3, "Pantalla completa": 3, "Atajos de teclado": 3, "Salir de Estela": 3,
 }
 DANGER = "Salir de Estela"
-PAD, TABS_H, ROW_H, ROW_D, CHIP_H, BTN_H, GAP, TAB_GAP = 32, 40, 44, 56, 32, 36, 8, 28  # PAD: gutter único de la hoja
+PAD, TABS_H, ROW_H, ROW_D, CHIP_H, BTN_H, GAP = 32, 44, 44, 56, 32, 36, 8  # PAD: gutter único de la hoja
+GRID_AT, CELL_W = 12, 104  # desde cuántas opciones van en rejilla, y ancho mínimo de celda
+MODES = ("Automático", "Loco")  # en la rejilla van aparte, arriba
 RED = QColor(255, 138, 138, 235)
 # descripción opcional bajo el título de la fila (12/400 al 60 %)
 DESC = {
     "Iniciar sesión con Google": "Para guardar tus Me gusta y ver tus playlists.",
     "Cerrar sesión de Google": "Tu cuenta de Google sigue intacta; solo se cierra aquí.",
     "Abrir YouTube Music": "La ventana de YouTube Music de Estela.",
-    "Ver tu playlist (extensión de Chrome)…": "Conecta Chrome para ver tu playlist aquí.",
+    "Ver tu playlist (extensión de Chrome)…": "Muestra en «Siguientes» la cola de tu navegador.",
     "Controlar desde el móvil…": "Cambia de canción desde tu teléfono.",
     "Escuchar juntos…": "Comparte lo que suena con alguien, a la vez.",
     "Brillo en los bordes": "Un halo del color de la portada.",
@@ -53,6 +56,12 @@ EMPTY = "No hay ajustes disponibles todavía."
 def short(label):
     """Etiqueta para interruptores y chips: sin «…» ni paréntesis finales (esos solo en filas que abren algo)."""
     return re.sub(r"\s*\(.*\)\s*$", "", label.rstrip("… ")).strip() or label
+
+
+def _abc(node):
+    """Orden alfabético sin tildes (Cómic antes que Cubos)."""
+    text = unicodedata.normalize("NFD", short(node["label"]))
+    return "".join(c for c in text if not unicodedata.combining(c)).casefold()
 
 
 def split(tree):
@@ -113,7 +122,23 @@ class MenuView:
             items.append({"t": "sec", "rect": QRectF(PAD, y, w, 16), "label": node["label"].upper()})
             y += 16 + GAP
             radios = [n for n in subs if n["kind"] == "radio"]
-            if radios:
+            if len(radios) >= GRID_AT:
+                current = next((short(n["label"]) for n in radios if n.get("on")), None)
+                if current:
+                    items[-1]["label"] += f"  ·  {current}"
+                modes = [n for n in radios if short(n["label"]) in MODES]
+                rest = sorted((n for n in radios if short(n["label"]) not in MODES), key=_abc)
+                cols = max(2, int((w + GAP) // (CELL_W + GAP)))
+                for row_nodes, per in ((modes, max(1, len(modes))), (rest, cols)):
+                    cw = (w - GAP * (per - 1)) / per
+                    for i, n in enumerate(row_nodes):
+                        r, c = divmod(i, per)
+                        items.append({"t": "chip", "rect": QRectF(PAD + c * (cw + GAP), y + r * (CHIP_H + GAP), cw, CHIP_H),
+                                      "label": short(n["label"]), "id": n["id"], "kind": "radio",
+                                      "on": n.get("on", False), "group": node["label"]})
+                    if row_nodes:
+                        y += -(-len(row_nodes) // per) * (CHIP_H + GAP) + 4
+            elif radios:
                 x, y0 = float(PAD), y
                 for n in radios:
                     cw = ui.text_width(short(n["label"]), 13, 500) + 28
@@ -150,19 +175,15 @@ class MenuView:
         if r is None or not (r.left() <= x <= r.right() and r.top() <= y < r.top() + TABS_H):
             return None
         for i, (x0, w) in enumerate(self._tab_spans()):
-            if r.left() + x0 - TAB_GAP / 2 <= x < r.left() + x0 + w + TAB_GAP / 2:
+            if r.left() + x0 <= x < r.left() + x0 + w:
                 return i
         return None
 
     @staticmethod
     def _tab_spans():
-        """(x, ancho) de cada pestaña respecto al borde del rect: alineadas a la izquierda, huecos de 28 px."""
-        out, x = [], float(PAD)
-        for name in TABS:
-            w = ui.text_width(name, 13, 500)
-            out.append((x, w))
-            x += w + TAB_GAP
-        return out
+        """(x, ancho) de cada pestaña respecto al borde del rect: segmentos iguales y seguidos."""
+        w = max(ui.text_width(name, 13, 600) for name in TABS) + 40
+        return [(PAD + 3 + i * w, w) for i in range(len(TABS))]
 
     def content_height(self, width):
         """Alto que necesita el menú (barra de pestañas + la pestaña más alta), para que la hoja se ajuste."""
@@ -214,7 +235,14 @@ class MenuView:
         if k in (Qt.Key_Down, Qt.Key_Right, Qt.Key_Up, Qt.Key_Left):
             step = 1 if k in (Qt.Key_Down, Qt.Key_Right) else -1
             i = order.index(self.focus) if self.focus in order else (-1 if step > 0 else 0)
-            self.focus, self.kb = order[(i + step) % len(order)], True
+            target = order[(i + step) % len(order)]
+            cur = next((it for it in items if it.get("id") == self.focus and it["t"] == "chip"), None)
+            if cur and k in (Qt.Key_Up, Qt.Key_Down):  # en la rejilla, arriba y abajo cambian de fila
+                rows = [it for it in items if it["t"] == "chip" and it["group"] == cur["group"] and (it["rect"].top() - cur["rect"].top()) * step > 0]
+                if rows:
+                    target = min(rows, key=lambda it: (abs(it["rect"].top() - cur["rect"].top()),
+                                                       abs(it["rect"].center().x() - cur["rect"].center().x())))["id"]
+            self.focus, self.kb = target, True
             it = next((it for it in items if it.get("id") == self.focus), None)
             if it:  # que el elemento con foco quede a la vista
                 top, view = self.sgoal[self.tab], self.rect.height() - TABS_H
@@ -242,23 +270,28 @@ class MenuView:
         p.setRenderHint(p.RenderHint.Antialiasing)
         moving = False
 
-        # pestañas + subrayado con muelle (en Ligera, directo)
+        # barra segmentada: distinta de las pestañas de la hoja (subrayado) para que se lea la jerarquía
         spans = self._tab_spans()
-        for i, (x0, w) in enumerate(spans):
-            cell = QRectF(left + x0, top, w, TABS_H - 2)
-            h = a.to(("tab", i), 1.0 if self.hover == ("tab", i) else 0.0, dt, hov, "exp")
-            ui.text(p, cell, TABS[i], 13, ui.alpha(ui.WHITE, 0.92 if i == self.tab else 0.62 + 0.20 * h), 500,
-                    Qt.AlignCenter, elide=False)
-            self._ring(p, cell.adjusted(-8, 6, 8, -6), ui.R_CHIP, ("tab", i), dt)
+        bar = QRectF(left + PAD, top + 2, spans[0][1] * len(TABS) + 6, 34)
+        p.setPen(Qt.NoPen)
+        p.setBrush(ui.alpha(ui.WHITE, 0.05))
+        p.drawRoundedRect(bar, 11, 11)
         gx, tw = left + spans[self.tab][0], spans[self.tab][1]
         if light:
             a.snap("ux", gx), a.snap("uw", tw)
             ux, uw = gx, tw
         else:
             ux, uw = a.spring("ux", gx, dt), a.spring("uw", tw, dt)
+        ux = max(bar.left() + 3, min(ux, bar.right() - 3 - uw))  # el rebote del muelle no se sale de la barra
         p.setPen(Qt.NoPen)
-        p.setBrush(look.accent)  # sin hairline propia: la pone la hoja
-        p.drawRoundedRect(QRectF(ux, top + TABS_H - 2, max(2.0, uw), 2), 1, 1)
+        p.setBrush(ui.alpha(ui.WHITE, 0.14))
+        p.drawRoundedRect(QRectF(ux, top + 5, max(2.0, uw), 28), ui.R_CHIP, ui.R_CHIP)
+        for i, (x0, w) in enumerate(spans):
+            cell = QRectF(left + x0, top + 5, w, 28)
+            h = a.to(("tab", i), 1.0 if self.hover == ("tab", i) else 0.0, dt, hov, "exp")
+            ui.text(p, cell, TABS[i], 13, ui.alpha(ui.WHITE, 0.95 if i == self.tab else 0.62 + 0.20 * h),
+                    600 if i == self.tab else 500, Qt.AlignCenter, elide=False)
+            self._ring(p, cell, ui.R_CHIP, ("tab", i), dt)
 
         # scroll de la pestaña actual (suavizado exponencial)
         items, height = self._layout(rect.width(), tree)
@@ -290,6 +323,12 @@ class MenuView:
             self._paint(p, oi, rect, self.scur[old[0]], old[1], old[2], False, dt, old[0])
         moving |= self._paint(p, items, rect, self.scur[t], a_in, dy_in, True, dt, t)
         p.restore()
+        if self.smax - self.scur[t] > 1:  # queda más abajo: se funde en vez de cortar por la mitad
+            fade = QRectF(left, rect.bottom() - 32, rect.width() - 12, 32)
+            g = QLinearGradient(fade.topLeft(), fade.bottomLeft())
+            g.setColorAt(0, QColor(14, 11, 14, 0))
+            g.setColorAt(1, QColor(14, 11, 14, 245))
+            p.fillRect(fade, g)
         if self.smax > 0:  # barra de scroll fina, solo informa
             th = max(24.0, view * view / height)
             ty = top + TABS_H + (view - th) * (self.scur[t] / self.smax)
