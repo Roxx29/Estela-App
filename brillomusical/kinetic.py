@@ -8,13 +8,16 @@ import math
 # "ribbon" con ribbon.py, "nyc" con nyc.py, "neon" con neon.py; los demás desde "terminal", con módulo propio
 # (lógica sin Qt en <estilo>.py y pintura en <estilo>_view.py, registrada en vistas.py)
 STYLES = ("constellation", "kinetic", "ribbon", "nyc", "neon", "terminal", "ink", "vinyl", "aurora", "poster", "dust",
-          "tide", "glass", "chalk", "origami", "lava")
+          "tide", "glass", "chalk", "origami", "lava",
+          "cubes", "fireworks", "marquee", "arcade", "comic", "hologram", "flap", "garden", "storm", "stitch")
 STYLE_NAMES = {"constellation": "Constelación", "kinetic": "Latido", "ribbon": "Cinta", "nyc": "Nueva York",
                "neon": "Neón", "terminal": "Terminal", "ink": "Tinta", "vinyl": "Vinilo", "aurora": "Aurora",
                "poster": "Cartel", "dust": "Polvo", "tide": "Marea", "glass": "Vitral", "chalk": "Pizarra",
-               "origami": "Origami", "lava": "Lava"}
+               "origami": "Origami", "lava": "Lava", "cubes": "Cubos", "fireworks": "Fuegos",
+               "marquee": "Marquesina", "arcade": "Arcade", "comic": "Cómic", "hologram": "Holograma", "flap": "Tablero",
+               "garden": "Jardín", "storm": "Tormenta", "stitch": "Bordado"}
 PAPER = {"ribbon", "ink"}  # fondo claro: acabado, dock y avisos en modo papel
-FLAT = PAPER | {"poster", "chalk", "origami"}  # sin resplandor de luz (papel o color plano)
+FLAT = PAPER | {"poster", "chalk", "origami", "arcade", "comic", "marquee", "flap", "stitch"}  # sin resplandor de luz (papel o color plano)
 # dos efectos por ambiente; cada línea elige uno con su semilla
 EFFECTS = {"calm": ("rise", "sweep"), "normal": ("pop", "wave"), "intense": ("zoom", "fall")}
 LINE_IN = 0.25  # entrada de la línea
@@ -28,6 +31,16 @@ SETTING_NAMES = {"auto": "Automático (según el género)", **STYLE_NAMES, "loco
 # géneros de iTunes (tienda de EE. UU., en inglés) → estilo; gana el primero que coincide: lo más concreto
 # primero ("k-pop" antes que "pop", "synth" antes que "pop", "indie pop" antes que "indie")
 GENRES = (("nyc", ("hip-hop", "rap")),
+          ("arcade", ("video game", "chiptune", "hyperpop")),  # antes que "pop" y que las bandas sonoras
+          ("hologram", ("trance", "future", "vaporwave", "chillwave")),  # "chillwave" antes que "chill"
+          ("comic", ("punk", "ska", "novelty")),
+          ("storm", ("metal", "hard rock", "thrash")),
+          ("marquee", ("musical", "show tunes", "cabaret", "swing", "big band", "rockabilly", "rock & roll")),
+          ("fireworks", ("holiday", "christmas", "salsa", "merengue", "samba")),
+          ("cubes", ("house", "breakbeat", "minimal")),
+          ("flap", ("britpop", "new wave", "soft rock", "adult contemporary")),
+          ("garden", ("classical crossover", "romantic", "ballad", "balada")),
+          ("stitch", ("country", "regional", "americana", "bluegrass", "ranchera", "corrido")),
           ("kinetic", ("reggaeton",)),  # antes que "reggae" (Marea), que es subcadena
           ("origami", ("j-pop", "french pop", "anime")),
           ("poster", ("k-pop", "indie pop", "electropop", "art pop", "dance pop")),
@@ -35,15 +48,15 @@ GENRES = (("nyc", ("hip-hop", "rap")),
           ("chalk", ("children", "singer/songwriter", "acoustic")),
           ("dust", ("soundtrack", "score", "trap", "dubstep", "drum", "experimental", "idm")),
           ("lava", ("psychedelic", "funk", "disco")),
-          ("terminal", ("metal", "punk", "industrial", "grunge", "hard rock", "emo", "alternative")),
+          ("terminal", ("industrial", "grunge", "emo", "alternative")),
           ("ribbon", ("r&b", "indie", "lo-fi")),  # "R&B/Soul": Cinta; "lo-fi chill" es lo-fi antes que chill
           ("tide", ("reggae", "tropical", "surf", "chill", "bossa")),
           ("vinyl", ("jazz", "blues", "motown")),
-          ("neon", ("electronic", "dance", "house", "edm", "synth", "techno", "trance")),
-          ("ink", ("folk", "country", "vocal", "flamenco", "bolero")),
+          ("neon", ("electronic", "dance", "edm", "synth", "techno")),
+          ("ink", ("folk", "vocal", "flamenco", "bolero")),
           ("aurora", ("ambient", "new age", "meditation", "easy listening")),
           ("kinetic", ("pop", "latin", "urbano", "rock")),
-          ("constellation", ("classical", "regional", "world")))
+          ("constellation", ("classical", "world")))
 
 
 def next_style(s):
