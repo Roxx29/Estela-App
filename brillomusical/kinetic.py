@@ -7,12 +7,14 @@ import math
 
 # "ribbon" con ribbon.py, "nyc" con nyc.py, "neon" con neon.py; los demás desde "terminal", con módulo propio
 # (lógica sin Qt en <estilo>.py y pintura en <estilo>_view.py, registrada en vistas.py)
-STYLES = ("constellation", "kinetic", "ribbon", "nyc", "neon", "terminal", "ink", "vinyl", "aurora", "poster", "dust")
+STYLES = ("constellation", "kinetic", "ribbon", "nyc", "neon", "terminal", "ink", "vinyl", "aurora", "poster", "dust",
+          "tide", "glass", "chalk", "origami", "lava")
 STYLE_NAMES = {"constellation": "Constelación", "kinetic": "Latido", "ribbon": "Cinta", "nyc": "Nueva York",
                "neon": "Neón", "terminal": "Terminal", "ink": "Tinta", "vinyl": "Vinilo", "aurora": "Aurora",
-               "poster": "Cartel", "dust": "Polvo"}
+               "poster": "Cartel", "dust": "Polvo", "tide": "Marea", "glass": "Vitral", "chalk": "Pizarra",
+               "origami": "Origami", "lava": "Lava"}
 PAPER = {"ribbon", "ink"}  # fondo claro: acabado, dock y avisos en modo papel
-FLAT = PAPER | {"poster"}  # sin resplandor de luz (papel o color plano)
+FLAT = PAPER | {"poster", "chalk", "origami"}  # sin resplandor de luz (papel o color plano)
 # dos efectos por ambiente; cada línea elige uno con su semilla
 EFFECTS = {"calm": ("rise", "sweep"), "normal": ("pop", "wave"), "intense": ("zoom", "fall")}
 LINE_IN = 0.25  # entrada de la línea
@@ -26,16 +28,22 @@ SETTING_NAMES = {"auto": "Automático (según el género)", **STYLE_NAMES, "loco
 # géneros de iTunes (tienda de EE. UU., en inglés) → estilo; gana el primero que coincide: lo más concreto
 # primero ("k-pop" antes que "pop", "synth" antes que "pop", "indie pop" antes que "indie")
 GENRES = (("nyc", ("hip-hop", "rap")),
-          ("poster", ("k-pop", "j-pop", "indie pop", "electropop", "art pop", "dance pop", "french pop")),
+          ("kinetic", ("reggaeton",)),  # antes que "reggae" (Marea), que es subcadena
+          ("origami", ("j-pop", "french pop", "anime")),
+          ("poster", ("k-pop", "indie pop", "electropop", "art pop", "dance pop")),
+          ("glass", ("christian", "gospel", "opera")),
+          ("chalk", ("children", "singer/songwriter", "acoustic")),
           ("dust", ("soundtrack", "score", "trap", "dubstep", "drum", "experimental", "idm")),
+          ("lava", ("psychedelic", "funk", "disco")),
           ("terminal", ("metal", "punk", "industrial", "grunge", "hard rock", "emo", "alternative")),
-          ("ribbon", ("r&b", "indie", "lo-fi", "reggae")),  # "R&B/Soul": Cinta
-          ("vinyl", ("jazz", "funk", "blues", "motown", "bossa")),
-          ("neon", ("electronic", "dance", "house", "edm", "synth", "disco", "techno", "trance")),
-          ("ink", ("singer/songwriter", "folk", "acoustic", "country", "vocal", "flamenco", "bolero")),
-          ("aurora", ("ambient", "new age", "chill", "meditation", "easy listening")),
-          ("kinetic", ("pop", "latin", "urbano", "reggaeton", "rock")),
-          ("constellation", ("classical", "regional", "christian", "opera", "world", "children")))
+          ("ribbon", ("r&b", "indie", "lo-fi")),  # "R&B/Soul": Cinta; "lo-fi chill" es lo-fi antes que chill
+          ("tide", ("reggae", "tropical", "surf", "chill", "bossa")),
+          ("vinyl", ("jazz", "blues", "motown")),
+          ("neon", ("electronic", "dance", "house", "edm", "synth", "techno", "trance")),
+          ("ink", ("folk", "country", "vocal", "flamenco", "bolero")),
+          ("aurora", ("ambient", "new age", "meditation", "easy listening")),
+          ("kinetic", ("pop", "latin", "urbano", "rock")),
+          ("constellation", ("classical", "regional", "world")))
 
 
 def next_style(s):

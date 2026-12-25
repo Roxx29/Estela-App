@@ -1414,7 +1414,7 @@ class LyricsWindow(QWidget):
         q.setRenderHint(QPainter.SmoothPixmapTransform)
         self._paint(q, now)
         q.end()
-        self.loco_hist = (self.style, *self.loco_hist[:1])  # con 11 estilos, sin repetir los 2 últimos
+        self.loco_hist = (self.style, *self.loco_hist[:1])  # sin repetir los 2 últimos estilos
         self._apply_style(style)
         self.loco_tr = (kind, now, pm, self.loco_seq, loco.duration(kind, self.mood))  # duración fija al empezar
         self.loco_cache = {}

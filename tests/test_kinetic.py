@@ -37,17 +37,23 @@ class TestKinetic(unittest.TestCase):
         self.assertEqual(kinetic.next_style("ribbon"), "nyc")
         self.assertEqual(kinetic.next_style("nyc"), "neon")
         self.assertEqual(kinetic.next_style("neon"), "terminal")
-        self.assertEqual(kinetic.next_style("dust"), "loco")
+        self.assertEqual(kinetic.next_style("dust"), "tide")
+        self.assertEqual(kinetic.next_style("lava"), "loco")
         self.assertEqual(kinetic.next_style("loco"), "auto")
         self.assertEqual(kinetic.next_style("auto"), "constellation")
 
     def test_estilo_por_genero(self):
         for genre, style in (("Hip-Hop/Rap", "nyc"), ("R&B/Soul", "ribbon"), ("Pop Latino", "kinetic"),
                              ("K-Pop", "poster"), ("Rock", "kinetic"), ("Dance", "neon"), ("Electronic", "neon"),
-                             ("House", "neon"), ("Disco", "neon"), ("Synth-Pop", "neon"), ("Classical", "constellation"),
-                             ("Singer/Songwriter", "ink"), ("ALTERNATIVE", "terminal"), ("Jazz", "vinyl"),
+                             ("House", "neon"), ("Disco", "lava"), ("Synth-Pop", "neon"), ("Classical", "constellation"),
+                             ("Singer/Songwriter", "chalk"), ("ALTERNATIVE", "terminal"), ("Jazz", "vinyl"),
                              ("Soundtrack", "dust"), ("Ambient", "aurora"), ("Indie Pop", "poster"), ("Indie Rock", "ribbon"),
-                             ("Heavy Metal", "terminal"), ("Folk", "ink"), ("Pop", "kinetic")):
+                             ("Heavy Metal", "terminal"), ("Folk", "ink"), ("Pop", "kinetic"),
+                             ("Christian & Gospel", "glass"), ("Opera", "glass"), ("Children's Music", "chalk"),
+                             ("J-Pop", "origami"), ("French Pop", "origami"), ("Anime", "origami"), ("Funk", "lava"),
+                             ("Psychedelic Rock", "lava"), ("Reggae", "tide"), ("Reggaeton", "kinetic"),
+                             ("Bossa Nova", "tide"), ("Chill Out", "tide"), ("Lo-Fi Chill", "ribbon"),
+                             ("Tropical Latin", "tide"), ("World", "constellation")):
             self.assertEqual(kinetic.style_for(genre), style, genre)
         self.assertIsNone(kinetic.style_for(None))
         self.assertIsNone(kinetic.style_for(""))

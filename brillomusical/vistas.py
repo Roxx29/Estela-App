@@ -41,7 +41,9 @@ def blit(p, pm, cx, cy, scale=1.0, alpha=1.0):
 
 
 # al final: cada vista importa este módulo (state, status, blit); imports explícitos para que PyInstaller los vea
-from . import aurora_view, dust_view, ink_view, poster_view, terminal_view, vinyl_view  # noqa: E402
+from . import (aurora_view, chalk_view, dust_view, glass_view, ink_view, lava_view, origami_view,  # noqa: E402
+               poster_view, terminal_view, tide_view, vinyl_view)
 
 VIEWS.update(terminal=terminal_view, ink=ink_view, vinyl=vinyl_view, aurora=aurora_view, poster=poster_view,
-             dust=dust_view)
+             dust=dust_view, tide=tide_view, glass=glass_view, chalk=chalk_view, origami=origami_view,
+             lava=lava_view)
