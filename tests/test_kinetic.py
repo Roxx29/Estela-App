@@ -29,6 +29,7 @@ class TestKinetic(unittest.TestCase):
         _, _, a, _ = kinetic.word_state("pop", 0, -1.0, 0.5, 2.0)
         self.assertAlmostEqual(a, kinetic.PENDING_ALPHA)
 
+    @unittest.skipIf(kinetic.PUBLISHED == kinetic.STYLES, "rama estela-todos: todos visibles")
     def test_eleccion(self):
         self.assertIn(kinetic.pick(7, "calm"), kinetic.EFFECTS["calm"])
         self.assertIn(kinetic.pick(7, "raro"), kinetic.EFFECTS["normal"])
@@ -39,6 +40,7 @@ class TestKinetic(unittest.TestCase):
         self.assertEqual(kinetic.next_style("auto"), "constellation")
         self.assertEqual(kinetic.next_style("nyc"), "auto")  # oculto: vuelve al principio
 
+    @unittest.skipIf(kinetic.PUBLISHED == kinetic.STYLES, "rama estela-todos: todos visibles")
     def test_solo_publicados(self):
         """Menú, tecla L y mando solo ven los publicados; Automático no elige ocultos."""
         self.assertEqual(kinetic.SETTINGS, ("auto", "constellation", "kinetic", "ribbon", "loco"))

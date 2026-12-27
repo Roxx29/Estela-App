@@ -32,7 +32,7 @@ BEAT = 0.10  # tope del golpe en la palabra que suena (un solo canal)
 
 # publicados: los únicos que ven el menú, la tecla L, el mando, Automático y Loco. Los demás siguen en el código
 # y salen poco a poco: añadir su clave aquí.
-PUBLISHED = ("constellation", "kinetic", "ribbon")
+PUBLISHED = STYLES  # rama estela-todos: todos visibles
 # "auto": el estilo lo decide el género; "loco": salta entre los publicados según la música (loco.py)
 SETTINGS = ("auto",) + PUBLISHED + ("loco",)
 SETTING_NAMES = {"auto": "Automático (según el género)", **STYLE_NAMES, "loco": "Loco (cambia con la música)"}
