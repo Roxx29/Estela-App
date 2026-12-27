@@ -1,7 +1,8 @@
 """Arcade (pintura): todo se compone en una pantalla pequeña y se amplía sin suavizado.
 
-Orden: cielo, luna, montañas y ciudad (horneado) → nubes y estrellas → ecualizador → suelo (horneado) →
-línea que se deshace → línea que cae en bloques → monedas → personaje → marcador.
+Orden: cielo, luna, montañas y ciudad (horneado, paralaje 0,25-0,5) → nubes y estrellas → ecualizador → suelo
+(paralaje 1) → drop «COMBO ×8» (detrás de la letra) → línea que se deshace → línea que cae en bloques →
+personaje y moneda → marcador. La escena tiembla en el drop; la letra no.
 """
 import math
 import random
@@ -9,10 +10,12 @@ import random
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QPainter
 
-from . import arcade, color, effects, kinetic, lyrics, vistas
+from . import arc, arcade, color, effects, kinetic, lyrics, vinyl, vistas
 
 FMT = QImage.Format_ARGB32_Premultiplied
+EXT = 6  # px de más bajo montañas, ciudad y suelo: la cámara puede bajarlos sin dejar huecos
 OUTLINE_PTS = ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (0, 2), (1, 2))
+GOLD = (255, 226, 110)
 # personajito propio ("Chispa"): antena, visera y patas; k borde, b cuerpo, w ojo, p pupila, y chispa
 HERO = ((
     ".......yy.......",
@@ -70,6 +73,16 @@ def _font(px, family="Verdana"):
     return f
 
 
+def _pad(px):
+    """Margen vertical del pixmap de una palabra: las tildes de las mayúsculas no se cortan."""
+    return max(6, math.ceil(0.22 * max(5, round(px))))
+
+
+def _off(px, family="Verdana"):
+    """Distancia del borde de arriba del pixmap a la línea base."""
+    return _pad(px) + QFontMetrics(_font(px, family)).ascent()
+
+
 def _text(st, text, px, rgb, edge, family="Verdana"):
     """Palabra en píxeles (sin antialias) con borde oscuro y sombra; en caché con tope."""
     cache = st.setdefault("texts", {})
@@ -78,18 +91,19 @@ def _text(st, text, px, rgb, edge, family="Verdana"):
     if img is None:
         font = _font(px, family)
         fm = QFontMetrics(font)
-        img = _image(fm.horizontalAdvance(text) + 3, fm.height() + 4)
+        pad = _pad(px)
+        img = _image(fm.horizontalAdvance(text) + 3, fm.height() + 2 * pad)
         q = QPainter(img)
         q.setFont(font)
-        base = QPoint(1, 1 + fm.ascent())
+        base = QPoint(1, pad + fm.ascent())
         q.setPen(QColor(*edge))
         for dx, dy in OUTLINE_PTS:
             q.drawText(base + QPoint(dx, dy), text)
         q.setPen(QColor(*rgb))
         q.drawText(base, text)
         q.end()
-        if len(cache) > 120:
-            cache.clear()
+        if len(cache) > 120:  # la más antigua fuera (nunca clear entero: tirones al cambiar de línea)
+            cache.pop(next(iter(cache)))
         cache[key] = img
     return img
 
@@ -118,12 +132,14 @@ def _sprites(pal):
 
 
 def _scene(bw, bh, avail, pal, light):
-    """(cielo con montañas y ciudad, suelo de ladrillos) horneados en la pantalla pequeña."""
+    """Capas de la pantalla pequeña: cielo con luna (fijo), montañas y ciudad (se desplazan, de ancho `period`
+    y repetibles), suelo de ladrillos con la fila de arriba en el acento (se desplaza, repetible)."""
     rnd = random.Random(8)
     fy = round(arcade.FLOOR * bh)
-    bg = _image(bw, bh, pal["sky"][0])
-    q = QPainter(bg)
+    period = math.ceil(bw / 48) * 48  # múltiplo del ladrillo (16) y de las ventanas: se repite sin costura
     sky = pal["sky"]
+    sky_img = _image(bw, bh, sky[-1])
+    q = QPainter(sky_img)
     band = fy / len(sky)
     for i, rgb in enumerate(sky):
         y0, y1 = round(i * band), round((i + 1) * band)
@@ -132,10 +148,16 @@ def _scene(bw, bh, avail, pal, light):
             for x in range(0, bw, 2):
                 q.fillRect(x, y0 - 1, 1, 1, QColor(*rgb))
                 q.fillRect(x + 1, y0 - 3, 1, 1, QColor(*rgb))
-    for _ in range(40 if light else 90):
+    for _ in range(40 if light else 110):
         x, y = rnd.randrange(bw), rnd.randrange(max(1, round(fy * 0.6)))
         q.fillRect(x, y, 1, 1, QColor(230, 235, 255, rnd.randint(60, 190)))
-    mx, my, mr = round(0.31 * avail), round(0.12 * bh), round(0.048 * bh)  # luna de píxeles
+    mx, my, mr = round(0.31 * avail), round(0.12 * bh), round(0.048 * bh)  # luna de píxeles con halo tramado
+    for k, a in ((3, 26), (2, 44)):
+        rr = mr + k * 2
+        for dy in range(-rr, rr + 1):
+            half = int(math.sqrt(rr * rr - dy * dy) + 0.5)
+            for x in range(mx - half + (dy % 2), mx + half, 2):
+                q.fillRect(x, my + dy, 1, 1, QColor(*pal["moon"], a))
     for dy in range(-mr, mr + 1):
         half = int(math.sqrt(mr * mr - dy * dy) + 0.5)
         q.fillRect(mx - half, my + dy, 2 * half, 1, QColor(*pal["moon"]))
@@ -143,23 +165,33 @@ def _scene(bw, bh, avail, pal, light):
         side = max(2, round(2 * r * mr))
         q.fillRect(round(mx + dx * mr - side / 2), round(my + dy * mr - side / 2), side, side,
                    QColor(*color.mix(pal["moon"], sky[2], 0.3)))
+    q.end()
+    hills = _image(period, fy + EXT)
+    q = QPainter(hills)
     step = 3
-    for x in range(0, bw, step):  # montañas escalonadas
-        tri = abs((x / bw * 3.3 + 0.35) % 1 - 0.5) * 2
-        top = fy - round(bh * (0.10 + 0.17 * (1 - tri) + 0.05 * effects.noise(x * 0.045)) / step) * step
-        q.fillRect(x, top, step, fy - top, QColor(*pal["far"]))
+    for x in range(0, period, step):  # montañas escalonadas (4 picos por vuelta: se repiten sin costura)
+        tri = abs((x / period * 4 + 0.35) % 1 - 0.5) * 2
+        bump = 0.5 + 0.5 * math.sin(2 * math.pi * x / period * 11)
+        top = fy - round(bh * (0.10 + 0.17 * (1 - tri) + 0.05 * bump) / step) * step
+        q.fillRect(x, top, step, fy + EXT - top, QColor(*pal["far"]))
         if tri < 0.34:
             q.fillRect(x, top, step, step + round(6 * (0.34 - tri) / 0.34 * 2), QColor(*pal["snow"]))
+        elif (x // step) % 3 == 0:  # ladera en sombra (tramado)
+            q.fillRect(x, top + step, 1, fy - top - step, QColor(*color.mix(pal["far"], pal["city"], 0.45)))
+    q.end()
+    city = _image(period, fy + EXT)
+    q = QPainter(city)
     x = 0
-    while x < bw:  # ciudad de torres propias
-        ww = rnd.randint(12, 26)
+    while x < period:  # ciudad de torres propias
+        ww = min(rnd.randint(12, 26), period - x)
         hh = round(bh * rnd.uniform(0.05, 0.17))
         top = fy - hh
-        q.fillRect(x, top, ww - 1, hh, QColor(*pal["city"]))
+        q.fillRect(x, top, ww - 1, hh + EXT, QColor(*pal["city"]))
+        q.fillRect(x, top, 1, hh, QColor(*color.mix(pal["city"], pal["far"], 0.6)))  # filo de luz de luna
         if rnd.random() < 0.4:  # remate: antena o caseta
             q.fillRect(x + ww // 2, top - 6, 1, 6, QColor(*pal["city"]))
             q.fillRect(x + ww // 2, top - 7, 1, 1, QColor(255, 80, 90))
-        else:
+        elif ww > 8:
             q.fillRect(x + 3, top - 3, ww - 8, 3, QColor(*pal["city"]))
         for wx in range(x + 2, x + ww - 4, 4):
             for wy in range(top + 3, fy - 3, 5):
@@ -169,118 +201,262 @@ def _scene(bw, bh, avail, pal, light):
         x += ww
     q.end()
 
-    floor = _image(bw, bh - fy, pal["mortar"])
+    floor = _image(period, bh - fy + EXT, pal["mortar"])
     q = QPainter(floor)
     bkw, bkh = 16, 8
-    for r in range((bh - fy) // bkh + 1):
-        for x in range(-(r % 2) * bkw // 2, bw, bkw):
-            y = r * bkh + 3
+    for r in range((bh - fy + EXT) // bkh + 1):
+        for x in range(-(r % 2) * bkw // 2, period, bkw):
+            y = r * bkh + 2
             dim = min(0.75, 0.13 * r)  # los ladrillos se apagan hacia abajo (ahí van los controles)
-            q.fillRect(x, y, bkw - 1, bkh - 1, QColor(*color.mix(pal["brick"], pal["mortar"], dim)))
-            q.fillRect(x, y, bkw - 1, 1, QColor(*color.mix(pal["brick_hi"], pal["mortar"], dim)))
-            q.fillRect(x, y, 1, bkh - 1, QColor(*color.mix(pal["brick_hi"], pal["mortar"], dim)))
+            base = pal["brick_top"] if r == 0 else color.mix(pal["brick"], pal["mortar"], dim)
+            hi = color.mix(base, (255, 255, 255), 0.35) if r == 0 else color.mix(pal["brick_hi"], pal["mortar"], dim)
+            q.fillRect(x, y, bkw - 1, bkh - 1, QColor(*base))
+            q.fillRect(x, y, bkw - 1, 1, QColor(*hi))
+            q.fillRect(x, y, 1, bkh - 1, QColor(*hi))
             if rnd.random() < 0.2:
                 q.fillRect(x + rnd.randint(3, 11), y + 3, 2, 2, QColor(*pal["mortar"]))
-    q.fillRect(0, 0, bw, 3, QColor(*pal["grass"]))
-    for x in range(0, bw, 6):
-        q.fillRect(x, 3, 3, 1 + rnd.randrange(3), QColor(*pal["grass"]))
-    q.fillRect(0, 0, bw, 1, QColor(*color.mix(pal["grass"], (255, 255, 255), 0.5)))
+    q.fillRect(0, 0, period, 1, QColor(*color.mix(pal["brick_top"], (255, 255, 255), 0.6)))
     q.end()
-    return bg, floor
+    if light:  # Ligera: cielo, montañas y ciudad quietos en una sola imagen
+        q = QPainter(sky_img)
+        q.drawImage(0, 0, hills)
+        q.drawImage(0, 0, city)
+        q.end()
+    return sky_img, hills, city, floor
 
 
-def _clouds(q, bw, bh, pal, pos):
-    rgb = QColor(*color.mix(pal["sky"][4], (255, 255, 255), 0.16))
-    for k, (y, speed, size) in enumerate(((0.16, 5.0, 1.0), (0.27, 3.0, 0.7), (0.57, 7.0, 0.8))):
-        cw = round(44 * size)
-        x = int((k * 0.37 * bw + pos * speed) % (bw + cw)) - cw
-        cy, u = round(y * bh), round(5 * size)
-        q.fillRect(x, cy, cw, u, rgb)
-        q.fillRect(x + u, cy - u, cw // 2, u, rgb)
-        q.fillRect(x + cw // 2, cy - u // 2 - 1, cw // 3, u // 2 + 1, rgb)
-        q.fillRect(x + u * 2, cy + u, cw - u * 3, 2, rgb)
+def _wrap(q, img, off, y=0):
+    """Capa repetible desplazada `off` px hacia la izquierda."""
+    x = -(int(off) % img.width())
+    q.drawImage(x, y, img)
+    q.drawImage(x + img.width(), y, img)
 
 
-def _equalizer(q, avail, bh, pal, pos, beat, light):
-    """Columnas de bloques sobre el suelo que saltan con el golpe."""
+def _overlays(st, bw, bh, pal):
+    """Atardecer, aurora, bloque «?» del estribillo y cartel «COMBO ×8» (hornear antes del drop)."""
     fy = round(arcade.FLOOR * bh)
+    out = {}
+    img = _image(bw, fy)  # atardecer: franjas cálidas abajo
+    q = QPainter(img)
+    for k, (rgb, a) in enumerate((((255, 120, 60), 34), ((255, 150, 80), 58), ((255, 190, 110), 86))):
+        y0 = round(fy * (0.55 + 0.15 * k))
+        q.fillRect(0, y0, bw, fy - y0, QColor(*rgb, a))
+    q.end()
+    out["dusk"] = img
+    img = _image(bw, fy)  # aurora: cortinas de píxeles verdes y violetas
+    q = QPainter(img)
+    for x in range(0, bw, 2):
+        u = x / bw
+        top = round(fy * (0.12 + 0.08 * math.sin(u * 9.0)))
+        length = round(fy * (0.18 + 0.1 * math.sin(u * 5.0 + 1.0) ** 2))
+        rgb = (110, 255, 180) if math.sin(u * 3.0) > -0.3 else (200, 130, 255)
+        for k, a in enumerate((110, 65, 30)):  # columnas de 1 px: cortina que brilla, no mancha
+            q.fillRect(x, top + k * length // 3, 1, length // 3, QColor(*rgb, a))
+    q.end()
+    out["aurora"] = img
+    out["block"] = _sprite(("kkkkkkkkkk", "kyyyyyyyyk", "kyykkkkyyk", "kyyyyykyyk", "kyyykkkyyk", "kyyykyyyyk",
+                            "kyyyyyyyyk", "kyyykyyyyk", "kyyyyyyyyk", "kkkkkkkkkk"),
+                           {"k": (90, 50, 0), "y": (255, 206, 40)})
+    px, edge = max(9, 0.07 * bh), pal["outline"]
+    a_img, b_img = _text(st, "COMBO", px, GOLD, edge), _text(st, "×8", px * 1.35, pal["hi"], edge)
+    oa, ob = _off(px), _off(px * 1.35)
+    top = max(oa, ob)
+    img = _image(a_img.width() + 3 + b_img.width(), top + max(a_img.height() - oa, b_img.height() - ob))
+    q = QPainter(img)
+    q.drawImage(0, top - oa, a_img)
+    q.drawImage(a_img.width() + 3, top - ob, b_img)
+    q.end()
+    out["combo"] = img
+    return out
+
+
+def _clouds(q, bw, bh, pal, pos, chorus, cx):
+    """Nubes de píxeles en paralaje: una en la estrofa; en el estribillo entran las demás."""
+    rgb = color.mix(pal["sky"][4], (255, 255, 255), 0.16)
+    for k, (y, speed, size) in enumerate(((0.16, 5.0, 1.0), (0.27, 3.0, 0.7), (0.57, 7.0, 0.8), (0.40, 4.0, 1.2))):
+        a = 1.0 if k == 0 else effects.clamp(chorus * 3 - (k - 1))
+        if a <= 0.02:
+            continue
+        c = QColor(*rgb, round(255 * a))
+        cw = round(44 * size)
+        x = int((k * 0.37 * bw + pos * speed + (0.3 + 0.1 * k) * cx) % (bw + cw)) - cw
+        cy, u = round(y * bh), round(5 * size)
+        q.fillRect(x, cy, cw, u, c)
+        q.fillRect(x + u, cy - u, cw // 2, u, c)
+        q.fillRect(x + cw // 2, cy - u // 2 - 1, cw // 3, u // 2 + 1, c)
+        q.fillRect(x + u * 2, cy + u, cw - u * 3, 2, c)
+
+
+def _equalizer(q, avail, bh, fy, pal, pos, beat, chorus, light):
+    """Columnas de bloques sobre el suelo: su altura es el canal fuerte del golpe; el doble en el estribillo."""
     cw, gap = (11, 3) if light else (8, 2)
     bk = 4
     n = max(1, avail // (cw + gap))
     x0 = (avail - n * (cw + gap) + gap) // 2
     colors = [QColor(*c) for c in pal["eq"]]
+    amp = arcade.eq_amp(chorus) * bh / bk
     for i in range(n):
         v = effects.noise(i * 0.63 + pos * 2.4)
         side = 0.55 + 0.45 * abs(i / max(1, n - 1) - 0.5) * 2  # más altas a los lados: no tapan el centro
-        level = 1 + round((0.45 + 0.55 * beat) * v * side * 0.24 * bh / bk)
+        level = 1 + round((0.45 + 0.55 * beat) * v * side * amp)
         x = x0 + i * (cw + gap)
         for k in range(level):
-            c = colors[min(3, k // 3)]
-            q.fillRect(x, fy - (k + 1) * bk, cw, bk - 1, c)
+            q.fillRect(x, fy - (k + 1) * bk, cw, bk - 1, colors[min(2, k // 3)])
         q.fillRect(x, fy - (level + 2) * bk + 2, cw, 1, colors[3])  # tope flotante
+
+
+def _world(win, st, q, now, pos, bw, bh, avail, pal, layers, extra, a, light, beat):
+    """Fondo: cielo, hora del día por estrofa, nivel bonus del estribillo, paisaje en paralaje y suelo."""
+    sky, hills, city, floor = layers
+    fy = round(arcade.FLOOR * bh)
+    q.drawImage(0, 0, sky)
+    if light:
+        _equalizer(q, avail, bh, fy, pal, pos, beat, a.chorus, light)
+        q.drawImage(0, fy, floor)
+    else:
+        ph = arcade.phase(a.stanza)
+        for name, k in (("dusk", 1), ("aurora", 2)):  # la hora cambia con la estrofa (fundido de 2 s)
+            v = arc.ramp(st, name, 1.0 if ph == k else 0.0, now)
+            if v > 0.01:
+                q.setOpacity(v * (1 - a.outro))
+                q.drawImage(0, 0, extra[name])
+        q.setOpacity(1.0)
+        dx, dy, _ = arc.camera(pos, a.lift, 0.0, a.drop)  # el golpe va al ecualizador, no a la cámara
+        m = max(bw, bh)
+        cx, cy = dx * m, dy * m
+        _clouds(q, bw, bh, pal, pos, a.chorus, cx)
+        for k in range(14):  # estrellas que parpadean
+            if int(pos * 2 + k * 0.7) % 3 == 0:
+                x, y = (k * 97 + 31) % bw, (k * 53 + 11) % max(1, bh // 2)
+                q.fillRect(x - 1, y, 3, 1, QColor(255, 255, 255, 190))
+                q.fillRect(x, y - 1, 1, 3, QColor(255, 255, 255, 190))
+        if a.chorus > 0.3:  # nivel bonus: bloques «?»
+            blk = extra["block"]
+            q.setOpacity(min(1.0, (a.chorus - 0.3) / 0.4))
+            for k, (u, v) in enumerate(((0.12, 0.30), (0.48, 0.17), (0.86, 0.27))):
+                q.drawImage(round(u * avail + 0.4 * cx) - 5, round(v * bh) + round(2 * math.sin(pos * 3 + k)), blk)
+            q.setOpacity(1.0)
+        off = arcade.advance(st, pos, arcade.speed(a.lift, a.outro))  # el paisaje avanza
+        _wrap(q, hills, 0.25 * off + 0.3 * cx, round(0.3 * cy))
+        _wrap(q, city, 0.5 * off + 0.5 * cx, round(0.5 * cy))
+        fyc = fy + round(cy)
+        _equalizer(q, avail, bh, fyc, pal, pos, beat, a.chorus, light)
+        _wrap(q, floor, off + cx, fyc)
+    if a.outro > 0.01:  # GAME OVER suave: la escena se desatura y se oscurece (la letra va encima)
+        q.fillRect(0, 0, bw, bh, QColor(28, 26, 34, round(130 * a.outro)))
+
+
+def _drop_fx(q, st, age, strength, bw, bh, avail, pal, coins, extra, bottom, light):
+    """«COMBO ×8» detrás de la letra: recogida, fogonazo, estallido de bloques, lluvia de monedas y cartel."""
+    if not 0 <= age < arcade.DROP:
+        return
+    fy = round(arcade.FLOOR * bh)
+    if age < arcade.HITSTOP:  # recogida: la escena se congela y baja un 15 % de luz
+        q.fillRect(0, 0, bw, bh, QColor(0, 0, 0, 38))
+    elif age < arcade.HITSTOP + arcade.FLASH:  # impacto: fogonazo ≤ 0,18 de ≤ 2 fotogramas
+        q.fillRect(0, 0, bw, bh, QColor(255, 255, 255, 40))
+    hx, hy = st.get("dp_hero") or (avail // 2, round(0.3 * bh))
+    hy -= 10  # del centro del personaje
+    cols = [QColor(*pal["eq"][1]), QColor(*pal["eq"][2]), QColor(*pal["comp"]), QColor(255, 206, 40)]
+    hi, edge = QColor(255, 255, 255), QColor(*pal["outline"])
+    for k in range(round((arcade.BURST_LIGHT if light else arcade.BURST) * strength)):
+        b = arcade.burst(k, age)
+        if b is None or (b[2] > 0.7 and int(b[2] * 20) % 2):  # los últimos fotogramas parpadean
+            continue
+        x, y = round(hx + b[0]) - 3, round(hy + b[1]) - 3
+        q.fillRect(x, y, 6, 6, edge)
+        q.fillRect(x, y, 5, 5, cols[k % 4])
+        q.fillRect(x, y, 5, 1, hi)
+    for k in range(round((arcade.RAIN_LIGHT if light else arcade.RAIN) * strength)):
+        r = arcade.rain(k, age, fy)
+        if r and r[3] > 0.02:
+            q.setOpacity(r[3])
+            q.drawImage(round(r[0] * avail) - 4, r[1] - 8, coins[r[2]])
+    q.setOpacity(1.0)
+    c = arcade.combo(age)
+    if c:
+        slide, s = c
+        img = extra["combo"]
+        sw, sh = round(img.width() * s), round(img.height() * s)
+        yc = (bottom + fy) // 2 if bottom else round(0.68 * bh)
+        xc = avail / 2 + (1 - slide) * (avail / 2 + sw / 2 + 4)
+        q.drawImage(QRect(round(xc - sw / 2), yc - sh // 2, sw, sh), img)
 
 
 # --- letra ---
 
-def _line(win, st, idx, bw, bh, avail, pal):
+def _filtered(win, st):
+    """Líneas con palabras: (índices, inicios, finales), una vez por letra."""
+    key = (id(win.lines), len(win.lines), id(win.model))
+    if st.get("lf_key") != key:
+        idx = [i for i, ln in enumerate(win.lines) if lyrics.words(ln[1])]
+        ends = []
+        for i in idx:
+            nxt = win.lines[i + 1][0] if i + 1 < len(win.lines) else win.lines[i][0] + 6
+            mdl = win.model[i] if 0 <= i < len(win.model) else None
+            e = mdl.get("end", 0) if mdl else 0
+            ends.append(e if win.lines[i][0] < e <= nxt else nxt)
+        st["lf_key"], st["lf"] = key, (idx, [win.lines[i][0] for i in idx], ends)
+    return st["lf"]
+
+
+def _line(win, st, idx, end, bw, bh, avail, pal):
     """Composición de la línea idx, una vez: imágenes (pendiente, suena, cantada), sitios y tiempos."""
-    key = ("line", idx, bw, bh, avail, pal["hi"])
-    out = st.get(key)
+    cache = st.setdefault("lines", {})
+    key = (idx, bw, bh, avail)
+    out = cache.get(key)
     if out is not None:
         return out
-    old = [k for k in st if isinstance(k, tuple) and k[0] == "line"]
-    if len(old) > 5:
-        for k in old:
-            del st[k]
+    if len(cache) > 6:
+        cache.pop(next(iter(cache)))
     words = lyrics.words(win.lines[idx][1])
     model = win.model[idx] if 0 <= idx < len(win.model) else None
     v2 = bool(model) and model["agent"] == "v2"
     bgs = [x[3] for x in model["words"]] if model and len(model["words"]) == len(words) else [False] * len(words)
     start = win.lines[idx][0]
-    nxt = win.lines[idx + 1][0] if idx + 1 < len(win.lines) else start + 6
-    end = model["end"] if model and model.get("end", 0) > start else nxt
-    times = lyrics.word_times(win.lines, idx)
+    times = lyrics.word_times(win.lines, idx)[:len(words)]
     limit = 0.90 * avail
     px = arcade.SIZE * bh
-    while True:  # 2 filas; antes de dejar la letra diminuta, 3; si no caben, letra más pequeña
-        fm = QFontMetrics(_font(px))
+    while True:  # 1 o 2 filas sin palabra huérfana; si no caben, letra un 8 % más pequeña
         sizes = [px * (0.75 if b else 1.0) for b in bgs]
-        widths = [QFontMetrics(_font(s)).horizontalAdvance(x) if b else fm.horizontalAdvance(x)
-                  for x, s, b in zip(words, sizes, bgs)]
+        widths = [QFontMetrics(_font(s)).horizontalAdvance(x) for x, s in zip(words, sizes)]
         space = max(3, round(0.34 * px))
-        rows = kinetic.wrap(widths, space, limit)
-        most = 2 if px > 0.09 * bh else 3
-        if (len(rows) <= most and max(widths, default=0) <= limit) or px <= arcade.SIZE_MIN * bh:
+        rows = vinyl.split_rows(widths, space, limit)
+        if rows is not None or px <= arcade.SIZE_MIN * bh:
             break
-        px = max(arcade.SIZE_MIN * bh, px * 0.9)
+        px = max(arcade.SIZE_MIN * bh, px * 0.92)
     ghost, sung = (pal["v2_ghost"], pal["v2_sung"]) if v2 else (pal["ghost"], pal["sung"])
     edge = pal["outline"]
-    imgs = []
+    imgs, offs = [], []
     for i, word in enumerate(words):
         s = sizes[i]
         if widths[i] > limit:  # palabra enorme: se encoge hasta caber
             s = s * limit / widths[i]
         trio = [_text(st, word, s, rgb, edge) for rgb in (ghost, pal["hi"], sung)]
+        off = _off(s)
         if trio[0].width() > limit + 3:
+            f = int(limit) / trio[0].width()
             trio = [t.scaledToWidth(int(limit)) for t in trio]
+            off = round(off * f)
         widths[i] = trio[0].width() - 3
         imgs.append(trio)
-    rows = kinetic.wrap(widths, space, limit)
-    rowh = round(px * 1.2) + 4
-    lh = rowh + (len(HERO[0]) + 2 if len(rows) < 3 else 9)  # hueco para el personaje (menor con 3 filas)
-    top = round(0.46 * bh) - (rowh + (len(rows) - 1) * lh) // 2
-    top = max(top, round(0.24 * bh))  # nunca sobre el marcador
+        offs.append(off)
+    rows = rows or kinetic.wrap(widths, space, limit)
+    fm = QFontMetrics(_font(px))
+    lh = round(arcade.LEADING * px)
+    total = fm.ascent() + fm.descent() + (len(rows) - 1) * lh
+    top = max(round(arcade.TOP_MIN * bh), round(0.46 * bh - total / 2))
     boxes = [None] * len(words)  # (x, y, ancho, alto) en la pantalla pequeña
     for r, row in enumerate(rows):
         x = round((avail - sum(widths[i] for i in row) - space * (len(row) - 1)) / 2)
+        base = top + fm.ascent() + r * lh
         for i in row:
             img = imgs[i][0]
-            boxes[i] = (x - 1, top + r * lh + rowh - img.height(), img.width(), img.height())
+            boxes[i] = (x - 1, base - offs[i], img.width(), img.height())
             x += widths[i] + space
-    times = times[:len(words)]
     ends = [min(times[i + 1] if i + 1 < len(times) else end, times[i] + 2.0) for i in range(len(times))]
-    out = st[key] = {"imgs": imgs, "boxes": boxes, "times": times, "ends": ends, "start": start,
-                     "fast": nxt - start < 1.2}
+    out = cache[key] = {"imgs": imgs, "boxes": boxes, "times": times, "ends": ends, "start": start,
+                        "fast": end - start < 1.2, "ground": top, "bottom": top + total}
     return out
 
 
@@ -291,22 +467,26 @@ def _state(L, i, pos):
     return 1 if pos < L["ends"][i] else 2
 
 
-def _falling(q, L, pos, avail, light):
-    age = pos - L["start"]
-    building = age < (arcade.SPREAD + arcade.FALL * 1.4)
+def _falling(q, L, pos, age, alpha, light):
+    """Línea que entra: cada palabra cae en columnas de 4 px con escalonado que se acorta (ola)."""
+    q.setOpacity(alpha)
+    n = len(L["boxes"])
+    building = age < arcade.built(L["fast"])
     for i, (x, y, ww, hh) in enumerate(L["boxes"]):
         state = _state(L, i, pos)
         img = L["imgs"][i][state]
-        if state == 1:
-            y -= arcade.JUMP
+        if i < len(L["times"]):
+            y += arcade.lift(pos - L["times"][i], L["ends"][i] - L["times"][i])
         if not building:
             q.drawImage(x, y, img)
             continue
+        delay = effects.stagger(i, n, arcade.SPREAD)
         cw = ww if light else 4  # Ligera: cae la palabra entera
         for cx in range(0, ww, cw):
-            dy = arcade.fall(age, (x + cx) / max(1, avail), L["fast"])
+            dy = arcade.fall(age, delay + arcade.COL * cx / max(1, ww), L["fast"])
             if dy is not None:
                 q.drawImage(QPoint(x + cx, y + dy), img, QRect(cx, 0, cw, hh))
+    q.setOpacity(1.0)
 
 
 def _checker(level):
@@ -319,8 +499,8 @@ def _checker(level):
     return img
 
 
-def _dissolving(q, st, L, level, age, bw):
-    """La línea vieja, comida en damero; se hornea una vez por nivel."""
+def _dissolved(st, L, level, bw):
+    """La línea en estado «cantada», comida en damero; se hornea una vez por nivel (antes de que se vaya)."""
     cached = L.get(("d", level))
     if cached is None:
         boxes = L["boxes"]
@@ -333,47 +513,40 @@ def _dissolving(q, st, L, level, age, bw):
         qq.fillRect(img.rect(), QBrush(st.setdefault(("checker", level), _checker(level))))
         qq.end()
         cached = L[("d", level)] = (img, y0)
-    img, y0 = cached
-    q.drawImage(0, y0 + round(age * 40), img)
+    return cached
 
 
-def _spot(L, i, pos):
-    """Dónde se planta el personaje: centro, sobre la palabra i."""
-    x, y, ww, _ = L["boxes"][i]
-    return x + ww // 2, y + 3 - (arcade.JUMP if _state(L, i, pos) == 1 else 0)
+def _spot(L, i):
+    """Dónde se planta el personaje: encima de la primera fila, en el centro de la palabra i (nunca sobre letras)."""
+    x, _, ww, _ = L["boxes"][i]
+    return x + ww // 2, L["ground"] - 2
 
 
-def _hero(q, L, prev, pos, heroes):
+def _hero(q, L, prev, pos, heroes, coins):
     a, b, u = arcade.hero(L["times"], pos)
     b = min(b, len(L["boxes"]) - 1)
-    bx, by = _spot(L, b, pos)
+    bx, by = _spot(L, b)
     if a >= 0:
-        ax, ay = _spot(L, min(a, len(L["boxes"]) - 1), pos)
+        ax, ay = _spot(L, min(a, len(L["boxes"]) - 1))
     elif prev and prev["boxes"]:
-        ax, ay = _spot(prev, len(prev["boxes"]) - 1, pos)
+        ax, ay = _spot(prev, len(prev["boxes"]) - 1)
     else:
         ax, ay = bx - 24, by
     jumping = a != b and 0 < u < 1
     img = heroes[1 if jumping else 0]
     x = round(ax + (bx - ax) * u)
-    y = round(ay + (by - ay) * u - (arcade.HOP_H * arcade.arc(u) if jumping else 0))
+    y = round(ay + (by - ay) * u - (arcade.HOP_H * arcade.arc_h(u) if jumping else 0))
     if not jumping and int(pos * 3) % 2:  # respira
         y += 1
     q.drawImage(x - img.width() // 2, y - img.height(), img)
+    c = arcade.coin(pos - L["times"][b]) if not jumping and b < len(L["times"]) else None
+    if c:  # moneda que sale de la cabeza al aterrizar
+        q.drawImage(x - 4, y - img.height() - c[0] - 6, coins[c[1]])
     return x, y
 
 
-def _coins(q, L, pos, coins):
-    for i, (x, y, ww, _) in enumerate(L["boxes"]):
-        if i >= len(L["times"]):
-            break
-        c = arcade.coin(pos - L["times"][i])
-        if c:
-            q.drawImage(x + ww - 8, y - c[0] - 4, coins[c[1]])
-
-
-def _hud(win, st, q, now, pos, bw, bh, avail, pal, coins):
-    """Marcador arriba a la derecha (arriba a la izquierda van carátula y título)."""
+def _hud(win, st, q, now, pos, bh, avail, pal, coins, outro):
+    """Marcador arriba a la derecha (arriba a la izquierda van carátula y título); GAME OVER en el final."""
     if st.get("starts_n") != len(win.lines):
         st["starts_n"] = len(win.lines)
         st["starts"] = sorted(t for i in range(len(win.lines)) for t in lyrics.word_times(win.lines, i))
@@ -382,30 +555,65 @@ def _hud(win, st, q, now, pos, bw, bh, avail, pal, coins):
     points, n = arcade.score(st["starts"], pos, st.get("drops", 0))
     px = max(9, round(0.045 * bh))
     edge = pal["outline"]
-    label = _text(st, "PUNTOS", px * 0.8, pal["hi"], edge)
     right, top = avail - 8, 6
-    digits = [_text(st, d, px * 1.2, (255, 255, 255), edge, "Consolas") for d in f"{points:06d}"]
+    label_px = px * 0.8
+    label = _text(st, "GAME OVER" if outro > 0.5 else "PUNTOS", label_px, pal["hi"], edge)
+    b1 = top + QFontMetrics(_font(label_px)).ascent()
+    q.drawImage(right - label.width(), b1 - _off(label_px), label)
+    b2 = b1 + round(px * 1.3)
+    dpx = px * 1.2
+    digits = [_text(st, d, dpx, (255, 255, 255), edge, "Consolas") for d in f"{points:06d}"]
     x = right - sum(d.width() - 2 for d in digits)
-    q.drawImage(right - label.width(), top, label)
-    y = top + label.height() - 3
+    left = x
+    od = _off(dpx, "Consolas")
     for d in digits:
-        q.drawImage(x, y, d)
+        q.drawImage(x, b2 - od, d)
         x += d.width() - 2
-    count = _text(st, f"×{n}", px, (255, 226, 110), edge)
-    cx = right - sum(d.width() - 2 for d in digits) - count.width() - 8
-    q.drawImage(cx, y + 2, count)
-    q.drawImage(cx - 10, y + (count.height() - 8) // 2 + 1, coins[0])
+    count = _text(st, f"×{n}", px, GOLD, edge)
+    cx = left - count.width() - 8
+    q.drawImage(cx, b2 - _off(px), count)
+    q.drawImage(cx - 10, b2 - 8, coins[0])
 
 
-def _bonus(q, st, now, drop_t, at, bh, avail, pal):
-    """"+1000" pequeño al lado de la mascota (at = centro x, pies y)."""
-    age = now - drop_t
-    if not 0 <= age < arcade.BONUS_LIFE or (age >= 0.7 and not int(age * 10) % 2):
-        return
-    img = _text(st, "+1000", max(9, 0.055 * bh), (255, 226, 110), pal["outline"])
-    x, y = at
-    left = x + 12 if x + 12 + img.width() <= avail else x - 12 - img.width()
-    q.drawImage(left, round(y - 18 - 8 * min(1.0, age * 3)), img)
+def _lyrics(win, st, q, pos, bw, bh, avail, pal, heroes, coins, light):
+    """Línea vieja que se deshace y línea nueva que cae (cruce común de arc), personaje y precalentado.
+
+    Devuelve (línea actual o None, pies del personaje o None)."""
+    idx, times, ends = _filtered(win, st)
+    old, new = arc.pair(times, ends, pos)
+    fade = arc.seek_fade(st, pos)
+    if new < 0:
+        return None, None
+    L = _line(win, st, idx[new], ends[new], bw, bh, avail, pal)
+    prev = _line(win, st, idx[old], ends[old], bw, bh, avail, pal) if old >= 0 else None
+    if prev is not None:
+        a_old, a_new = arc.crossfade(pos, ends[old], times[new])
+        t_show = arcade.show_at(ends[old], times[new])
+    else:
+        a_old, a_new, t_show = 0.0, 1.0, times[new]
+    if fade < 1:  # salto: sin línea vieja y la actual con un fundido corto
+        a_old, a_new, prev = 0.0, a_new * fade, None
+    if new == len(times) - 1:  # última línea: se queda y se funde
+        a_new *= 1 - effects.smooth((pos - ends[new] - 1.0) / 1.8)
+    level = arcade.dissolve(a_old)
+    if prev is not None and level:  # se deshace en píxeles y se hunde un poco
+        img, y0 = _dissolved(st, prev, level, bw)
+        q.setOpacity(a_old)
+        q.drawImage(0, y0 + round((1 - a_old) * 6), img)
+        q.setOpacity(1.0)
+    at = None
+    if a_new > 0.01:
+        _falling(q, L, pos, pos - t_show, a_new, light)
+        at = _hero(q, L, prev, pos, heroes, coins)
+    elif prev is not None and a_old > 0.01:
+        at = _hero(q, L, prev, pos, heroes, coins)
+    if pos > t_show + 0.4:  # precalentado, uno por fotograma: damero de la actual y la línea siguiente
+        miss = next((lv for lv in (1, 2, 3) if ("d", lv) not in L), None)
+        if miss:
+            _dissolved(st, L, miss, bw)
+        elif new + 1 < len(times) and pos > times[new + 1] - 1.0:
+            _line(win, st, idx[new + 1], ends[new + 1], bw, bh, avail, pal)
+    return (L if a_new > 0.01 else None), at
 
 
 def paint(win, p, now, w, h):
@@ -414,59 +622,53 @@ def paint(win, p, now, w, h):
     scale = max(2, round(h / (180 if light else 240)))  # tamaño del píxel gordo
     bw, bh = math.ceil(w / scale), math.ceil(h / scale)
     avail = max(40, round((w - win.reserved) / scale))
-    inverted = 0 <= now - win.drop_t < arcade.INVERT
     key = (bw, bh, avail, tuple(win.rgb), light, win.devicePixelRatioF())
-    if st.get("key") != key:
+    if st.get("key") != key:  # canción, tamaño o calidad nuevos: todo se rehace
         st.clear()
         st["key"] = key
         st["buf"] = _image(bw, bh)
     look = st.get("look")
     if look is None:
         pal = arcade.palette(tuple(win.rgb))
-        flip = arcade.palette(tuple(win.rgb), True)  # drop: solo suelo y ecualizador
-        look = st["look"] = (pal, flip, _scene(bw, bh, avail, pal, light), _scene(bw, bh, avail, flip, light)[1],
-                             _sprites(pal))
-    pal, flip, (bg, floor), flip_floor, (heroes, coins) = look
+        look = st["look"] = (pal, _scene(bw, bh, avail, pal, light), _overlays(st, bw, bh, pal), _sprites(pal))
+    pal, layers, extra, (heroes, coins) = look
     pos = win.position()
-    beat = effects.env(now - win.beat_t, 0.04, 0.22)
+    a = arc.read(win, st, now, pos)
+    age = now - win.drop_t
+    if st.get("dp_t") != win.drop_t:  # instante del drop: la escena se congela ahí y el estallido sale del personaje
+        st["dp_t"], st["dp_pos"], st["dp_hero"] = win.drop_t, pos, st.get("hero_at")
+    freeze = 0 <= age < arcade.HITSTOP
+    strength = (st.get("arc_drop") or (0, 1.0))[1]
+    beat = 0.0 if freeze else effects.env(now - win.beat_t, 0.04, 0.22) * (0.7 + 0.5 * a.lift)
+    shake = arcade.shake(age)
     buf = st["buf"]
     q = QPainter(buf)
-    q.drawImage(0, 0, bg)
-    if not light:
-        _clouds(q, bw, bh, pal, pos)
-        for k in range(14):  # estrellas que parpadean
-            if int(pos * 2 + k * 0.7) % 3 == 0:
-                x, y = (k * 97 + 31) % bw, (k * 53 + 11) % max(1, bh // 2)
-                q.fillRect(x - 1, y, 3, 1, QColor(255, 255, 255, 190))
-                q.fillRect(x, y - 1, 1, 3, QColor(255, 255, 255, 190))
-    _equalizer(q, avail, bh, flip if inverted else pal, pos, beat, light)
-    q.drawImage(0, round(arcade.FLOOR * bh), flip_floor if inverted else floor)
+    if shake:  # temblor de la escena (la letra no): el borde que queda al aire, del color del cielo
+        q.fillRect(0, 0, bw, bh, QColor(*pal["sky"][0]))
+        q.translate(0, shake)
+    _world(win, st, q, now, st["dp_pos"] if freeze else pos, bw, bh, avail, pal, layers, extra, a, light, beat)
+    q.resetTransform()
 
+    if 0 <= age < arcade.DROP:  # el drop va detrás de la letra (sitio del cartel: la letra del fotograma anterior)
+        _drop_fx(q, st, age, strength, bw, bh, avail, pal, coins, extra, st.get("bottom"), light)
     playing = bool(win.snap) and not win.snap["ad"] and bool(win.lines) and not win.in_gap()
-    idx = win.line_index(pos) if playing else -1
-    if playing and idx >= 0:
-        L = prev = None
-        if idx > 0 and lyrics.words(win.lines[idx - 1][1]):
-            prev = _line(win, st, idx - 1, bw, bh, avail, pal)
-            age = pos - win.lines[idx][0]
-            level = arcade.dissolve(age, prev["fast"])
-            if level:
-                _dissolving(q, st, prev, level, age, bw)
-        if lyrics.words(win.lines[idx][1]):
-            L = _line(win, st, idx, bw, bh, avail, pal)
-            _falling(q, L, pos, avail, light)
-            if not light:
-                _coins(q, L, pos, coins)
-            _bonus(q, st, now, win.drop_t, _hero(q, L, prev, pos, heroes), bh, avail, pal)
-        _hud(win, st, q, now, pos, bw, bh, avail, pal, coins)
-    else:  # sin letra: el personaje espera en el suelo
+    L = at = None
+    if playing:
+        L, at = _lyrics(win, st, q, pos, bw, bh, avail, pal, heroes, coins, light)
+    st["bottom"] = L["bottom"] if L else None
+    waiting = at is None
+    if waiting:  # sin letra: el personaje espera en el suelo
         img = heroes[int(pos * 2) % 2]
-        q.drawImage(avail // 2 - img.width() // 2, round(arcade.FLOOR * bh) - img.height() + 1, img)
+        at = (avail // 2, round(arcade.FLOOR * bh) + 1)
+        q.drawImage(at[0] - img.width() // 2, at[1] - img.height(), img)
+    st["hero_at"] = at
+    if playing:
+        _hud(win, st, q, now, pos, bh, avail, pal, coins, a.outro)
     q.end()
 
     p.setRenderHint(QPainter.SmoothPixmapTransform, False)
     p.drawImage(QRectF(0, 0, bw * scale, bh * scale), buf)
     message = color.legible(pal["hi"], pal["sky"][3])
-    if not vistas.status(win, p, message) and idx < 0:
+    if not vistas.status(win, p, message) and waiting:
         win._message(p, "♪", rgb=message)
     p.setOpacity(1.0)

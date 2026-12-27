@@ -1,24 +1,37 @@
-"""Vinilo: pintura. Disco a 33⅓ rpm a la derecha, palabra que suena recta a la izquierda; al cantarse cae al surco.
+"""Vinilo: pintura. Tocadiscos a la derecha sobre madera; a la izquierda, la palabra que suena grande y en cursiva,
+debajo la línea entera pequeña (la activa subrayada) y la siguiente al 30 %. Al cantarse, cada palabra vuela al surco.
 
-Truco de coste: los surcos son concéntricos, así que el disco entero (surcos + reflejo cónico) es estático y va
-horneado en el fondo; solo giran la etiqueta (un pixmap pequeño) y las letras del surco. El reflejo fijo de
-encima (Alta) se hornea aparte y se pinta sobre lo que gira: eso es lo que da el realismo.
+Capas (paralaje con arc.camera): madera ×0,28 → disco, etiqueta, letras del surco, reflejo, lámpara y brazo ×0,55
+(con zoom) → polvo en la luz ×1,3 → letra quieta. Ligera: madera y disco en una sola imagen, sin cámara.
+Truco de coste: los surcos son concéntricos, así que el disco entero es estático y va horneado; solo giran la
+etiqueta (pixmap pequeño) y las letras del surco.
 """
+import bisect
 import math
 import random
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QConicalGradient, QFont, QFontInfo, QFontMetricsF, QImage, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QTransform)
+                           QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient, QTransform)
 
-from . import color, kinetic, lyrics, vinyl, vistas
+from . import arc, color, kinetic, lyrics, vinyl, vistas
+from .effects import clamp, out_quint, smooth, stagger
 
 KEY = "vinyl"
 CREAM = (240, 232, 218)
-WARM = (16, 12, 10)
+WOOD = (24, 16, 11)  # nogal muy oscuro: el color de la carátula solo lo matiza (≤ 7 %)
+NIGHT = (8, 7, 9)
 BIG, SMALL, ARC = 0.11, 0.042, 0.026  # tamaños de letra (·alto): palabra que suena, línea, letras del surco
 CAP_HIGH, CAP_LIGHT = 60, 30  # letras visibles en el surco
 ARC_ALPHA = 0.4  # las del surco son decoración (giran y a ratos van del revés): el foco es la palabra recta
+BAKES = 3  # pixmaps de palabra horneados como mucho por fotograma
+SPARKS_HIGH, SPARKS_LIGHT = 24, 8
+DUST_MAX = 26
+NEAR, MID, FAR = 1.3, 0.55, 0.28  # paralaje por capa
+
+
+def _c(rgb, a=255):
+    return QColor(*rgb, max(0, min(255, round(a))))
 
 
 def _geo(win, w, h):
@@ -31,6 +44,17 @@ def _geo(win, w, h):
     return {"cx": cx, "cy": cy, "R": R, "piv": (px, py), "x0": x0, "maxw": max(0.12 * w, cx - R - 0.04 * w - x0)}
 
 
+def _pixmap(w, h, dpr):
+    pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    q = QPainter(pm)
+    q.setRenderHint(QPainter.Antialiasing)
+    q.setRenderHint(QPainter.TextAntialiasing)
+    q.setPen(Qt.NoPen)
+    return pm, q
+
+
 def _font(st, px, italic=False, caps=False):
     key = ("f", round(px), italic, caps)
     f = st.get(key)
@@ -41,74 +65,68 @@ def _font(st, px, italic=False, caps=False):
                 break
         f.setPixelSize(max(8, round(px)))
         f.setItalic(italic)
-        if caps:  # letras sueltas en arco: sin hinting (avances enteros = huecos desiguales); el espaciado se suma a mano
+        if caps:  # letras sueltas en arco: sin hinting (avances enteros = huecos desiguales)
             f.setHintingPreference(QFont.PreferNoHinting)
         st[key] = f
     return f
 
 
-def _cache(st, name):
+def _cache(st, name, cap=120):
+    """Caché con tope: al pasarse quita la entrada más antigua (nunca clear(): daría tirones)."""
     d = st.setdefault(name, {})
-    if len(d) > 150:
-        d.clear()
+    while len(d) > cap:
+        d.pop(next(iter(d)))
     return d
 
 
-def _text(st, win, text, px, rgb, italic):
-    """Palabra horneada en Georgia (cursiva la que suena) con sombra suave abajo."""
+def _pad(px):
+    return max(6, math.ceil(0.22 * px))  # tildes de mayúscula (ÁÉÍÓÚÑ) sin cortar
+
+
+def _text(st, win, text, px, rgb, italic, force=False):
+    """Palabra horneada en Georgia con sombra suave; None si este fotograma ya horneó BAKES (salvo force)."""
     pms = _cache(st, "pms")
     key = (text, round(px), rgb, italic)
     pm = pms.get(key)
-    if pm is None:
-        font = _font(st, px, italic)
-        fm = QFontMetricsF(font)
-        pad, dpr = 6, win.devicePixelRatioF()
-        pm = QPixmap(max(1, round((fm.horizontalAdvance(text) + 2 * pad + 0.2 * px) * dpr)),
-                     max(1, round((fm.height() + 2 * pad) * dpr)))
-        pm.setDevicePixelRatio(dpr)
-        pm.fill(Qt.transparent)
-        q = QPainter(pm)
-        q.setRenderHint(QPainter.TextAntialiasing)
-        q.setFont(font)
-        base = QPointF(pad, pad + fm.ascent())
-        q.setPen(QColor(0, 0, 0, 120))
-        q.drawText(base + QPointF(0, max(1.0, px / 28)), text)
-        q.setPen(QColor(*rgb))
-        q.drawText(base, text)
-        q.end()
-        pms[key] = pm
+    if pm is not None or (not force and st.get("baked", 0) >= BAKES):
+        return pm
+    st["baked"] = st.get("baked", 0) + 1
+    font = _font(st, px, italic)
+    fm = QFontMetricsF(font)
+    pad = _pad(px)
+    pm, q = _pixmap(fm.horizontalAdvance(text) + 2 * pad + 0.2 * px, fm.height() + 2 * pad, win.devicePixelRatioF())
+    q.setFont(font)
+    base = QPointF(pad, pad + fm.ascent())
+    q.setPen(QColor(0, 0, 0, 140))
+    q.drawText(base + QPointF(0, max(1.0, px / 26)), text)
+    q.setPen(_c(rgb))
+    q.drawText(base, text)
+    q.end()
+    pms[key] = pm
     return pm
 
 
 def _glyph(st, win, ch, px, rgb):
-    """Letra del surco (mayúscula grabada) y su avance; en caché."""
-    gl = _cache(st, "gl")
+    """Letra del surco (mayúscula grabada); en caché."""
+    gl = _cache(st, "gl", 160)
     key = (ch, round(px), rgb)
-    g = gl.get(key)
-    if g is None:
+    pm = gl.get(key)
+    if pm is None:
         font = _font(st, px, caps=True)
         fm = QFontMetricsF(font)
-        adv = fm.horizontalAdvance(ch) + 0.14 * font.pixelSize()
-        pad, dpr = 3, win.devicePixelRatioF()
-        pm = QPixmap(max(1, round((fm.horizontalAdvance(ch) + 2 * pad) * dpr)), max(1, round((fm.height() + 2 * pad) * dpr)))
-        pm.setDevicePixelRatio(dpr)
-        pm.fill(Qt.transparent)
-        if ch.strip():
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.TextAntialiasing)
-            q.setFont(font)
-            q.setPen(QColor(0, 0, 0, 150))  # surco: sombra hacia dentro, como letra grabada
-            q.drawText(QPointF(pad, pad + fm.ascent() + 1), ch)
-            q.setPen(QColor(*rgb))
-            q.drawText(QPointF(pad, pad + fm.ascent()), ch)
-            q.end()
-        g = gl[key] = (pm, adv)
-    return g
+        pad = 3
+        pm, q = _pixmap(fm.horizontalAdvance(ch) + 2 * pad, fm.height() + 2 * pad, win.devicePixelRatioF())
+        q.setFont(font)
+        q.setPen(QColor(0, 0, 0, 150))  # surco: sombra hacia dentro, como letra grabada
+        q.drawText(QPointF(pad, pad + fm.ascent() + 1), ch)
+        q.setPen(_c(rgb))
+        q.drawText(QPointF(pad, pad + fm.ascent()), ch)
+        q.end()
+        gl[key] = pm
+    return pm
 
 
-def _bg_color(rgb):
-    return color.mix(rgb, WARM, 0.88)
-
+# --- capas horneadas ---
 
 def _wedge(cx, cy, peak, mid, rgb, spread=1.0):
     """Reflejo cónico de dos lados (pajarita) en el eje fijo de la luz."""
@@ -123,45 +141,62 @@ def _wedge(cx, cy, peak, mid, rgb, spread=1.0):
     return g
 
 
-def _background(st, win, w, h, G, rgb):
-    """Fondo cálido, sombra del disco, vinilo, reflejo cónico y surcos: todo fijo, horneado una vez."""
-    dpr = win.devicePixelRatioF()
-    key = (w, h, rgb, win.reserved, win.quality.light, dpr)
-    if st.get("bg_key") == key:
-        return st["bg"]
-    pm = QPixmap(round(w * dpr), round(h * dpr))
-    pm.setDevicePixelRatio(dpr)
-    q = QPainter(pm)
-    q.setRenderHint(QPainter.Antialiasing)
-    bg = _bg_color(rgb)
-    q.fillRect(QRectF(0, 0, w, h), QColor(*bg))
+def _wood(q, x, y, w, h, G, wood, accent):
+    """Madera de nogal en tablas horizontales con veta, luz cálida tras el plato y viñeta (en el rectángulo dado)."""
+    q.fillRect(QRectF(x, y, w, h), _c(wood))
+    rnd = random.Random(11)
+    ph = 0.19 * h
+    yy, k = y, 0
+    while yy < y + h:  # tablas: cada una con su tono y su veta
+        tone = color.mix(wood, (0, 0, 0) if k % 2 else (60, 40, 26), 0.10 + 0.08 * rnd.random())
+        q.fillRect(QRectF(x, yy, w, ph), _c(tone))
+        for _ in range(16):
+            gy = yy + rnd.uniform(0.05, 0.95) * ph
+            amp, fr, phs = rnd.uniform(1, 4), rnd.uniform(0.004, 0.012), rnd.uniform(0, 6.3)
+            path = QPainterPath(QPointF(x, gy))
+            for s in range(0, int(w) + 40, 40):
+                path.lineTo(x + s, gy + amp * math.sin(fr * s + phs))
+            q.strokePath(path, QPen(QColor(0, 0, 0, rnd.randint(14, 34)) if rnd.random() < 0.6
+                                    else QColor(255, 220, 180, rnd.randint(4, 10)), rnd.uniform(0.6, 1.4)))
+        q.fillRect(QRectF(x, yy + ph - 1.5, w, 1.5), QColor(0, 0, 0, 90))  # junta entre tablas
+        yy += ph
+        k += 1
     cx, cy, R = G["cx"], G["cy"], G["R"]
-    glow = QRadialGradient(QPointF(cx, cy), 1.7 * R)  # luz cálida de la portada tras el plato
-    gc = color.mix(rgb, (255, 200, 150), 0.3)
-    for t, al in ((0, 70), (0.45, 30), (0.75, 9), (1, 0)):  # caída suave, sin borde visible
-        glow.setColorAt(t, QColor(*gc, al))
-    q.fillRect(QRectF(0, 0, w, h), glow)
-    side = QLinearGradient(0, 0, 0.5 * w, 0)  # la columna de texto, un poco más oscura: el foco es la palabra
-    side.setColorAt(0, QColor(0, 0, 0, 70))
+    glow = QRadialGradient(QPointF(cx, cy), 1.8 * R)  # luz cálida de la portada tras el plato
+    green = 50 <= 360 * color._hue(accent) <= 160  # verde + luz cálida = oliva: ahí la luz tira a frío
+    gc, peak = (color.mix(accent, (30, 110, 140), 0.35), 26) if green else (color.mix(accent, (255, 210, 160), 0.35), 60)
+    for t, al in ((0, peak), (0.45, 0.43 * peak), (0.75, 0.13 * peak), (1, 0)):
+        glow.setColorAt(t, _c(gc, al))
+    q.fillRect(QRectF(x, y, w, h), glow)
+    side = QLinearGradient(x, 0, x + 0.5 * w, 0)  # la columna de texto, más oscura: el foco es la palabra
+    side.setColorAt(0, QColor(0, 0, 0, 120))
     side.setColorAt(1, QColor(0, 0, 0, 0))
-    q.fillRect(QRectF(0, 0, 0.5 * w, h), side)
-    sh = QRadialGradient(QPointF(cx + 0.03 * R, cy + 0.06 * R), 1.14 * R)  # sombra del disco
+    q.fillRect(QRectF(x, y, 0.5 * w, h), side)
+    vig = QRadialGradient(QPointF(x + w / 2, y + h / 2), 0.75 * math.hypot(w, h))
+    vig.setColorAt(0.45, QColor(0, 0, 0, 0))
+    vig.setColorAt(1, QColor(0, 0, 0, 170))
+    q.fillRect(QRectF(x, y, w, h), vig)
+
+
+def _disc(q, cx, cy, R, accent):
+    """Sombra, vinilo, reflejo cónico grabado, surcos, separaciones entre pistas y canto (centrado en cx, cy)."""
+    sh = QRadialGradient(QPointF(cx + 0.03 * R, cy + 0.06 * R), 1.14 * R)
     sh.setColorAt(0.80, QColor(0, 0, 0, 170))
     sh.setColorAt(1, QColor(0, 0, 0, 0))
     q.setPen(Qt.NoPen)
     q.setBrush(sh)
     q.drawEllipse(QPointF(cx + 0.03 * R, cy + 0.06 * R), 1.14 * R, 1.14 * R)
-    base = QRadialGradient(QPointF(cx, cy), R)  # vinilo: negro con un punto de color de la portada
-    base.setColorAt(0, QColor(*color.mix(rgb, (14, 14, 16), 0.93)))
+    base = QRadialGradient(QPointF(cx, cy), R)
+    base.setColorAt(0, _c(color.mix(accent, (14, 14, 16), 0.94)))
     base.setColorAt(1, QColor(9, 9, 10))
     q.setBrush(base)
     q.drawEllipse(QPointF(cx, cy), R, R)
     ring = QPainterPath()  # zona grabada (sin etiqueta)
     ring.addEllipse(QPointF(cx, cy), 0.99 * R, 0.99 * R)
     ring.addEllipse(QPointF(cx, cy), (vinyl.LABEL + 0.03) * R, (vinyl.LABEL + 0.03) * R)
-    q.setBrush(_wedge(cx, cy, 90, 34, rgb))
+    q.setBrush(_wedge(cx, cy, 80, 30, accent))
     q.drawPath(ring)
-    q.setBrush(_wedge(cx, cy, 26, 10, rgb, 2.6))  # halo ancho del reflejo
+    q.setBrush(_wedge(cx, cy, 22, 9, accent, 2.6))  # halo ancho del reflejo
     q.drawPath(ring)
     q.setBrush(Qt.NoBrush)
     rnd = random.Random(7)
@@ -188,92 +223,89 @@ def _background(st, win, w, h, G, rgb):
     q.setPen(Qt.NoPen)
     q.setBrush(QColor(0, 0, 0, 140))  # hueco de la etiqueta
     q.drawEllipse(QPointF(cx, cy), (vinyl.LABEL + 0.012) * R, (vinyl.LABEL + 0.012) * R)
+
+
+def _far(w, h, G, wood, accent, dpr):
+    """Alta: madera con margen para la cámara (el disco va en su propia capa)."""
+    m = math.ceil(0.024 * max(w, h)) + 0.03 * max(w, h)
+    pm, q = _pixmap(w + 2 * m, h + 2 * m, dpr)
+    q.translate(m, m)
+    _wood(q, -m, -m, w + 2 * m, h + 2 * m, G, wood, accent)
     q.end()
-    st["bg_key"], st["bg"] = key, pm
     return pm
 
 
-def _sheen(st, win, G, rgb):
-    """Reflejo fijo de encima (Alta): brillo cónico suave sobre etiqueta y letras, que no gira."""
-    R, dpr = G["R"], win.devicePixelRatioF()
-    key = (round(R), rgb, dpr)
-    if st.get("sh_key") != key:
-        s = 2 * R
-        pm = QPixmap(round(s * dpr), round(s * dpr))
-        pm.setDevicePixelRatio(dpr)
-        pm.fill(Qt.transparent)
-        q = QPainter(pm)
-        q.setRenderHint(QPainter.Antialiasing)
-        q.setPen(Qt.NoPen)
-        q.setBrush(_wedge(R, R, 34, 12, rgb, 1.6))
-        q.drawEllipse(QPointF(R, R), R - 1, R - 1)
-        q.end()
-        st["sh_key"], st["sh"] = key, pm
-    return st["sh"]
+def _disc_pm(G, accent, dpr):
+    S = 2.4 * G["R"]
+    pm, q = _pixmap(S, S, dpr)
+    _disc(q, S / 2, S / 2, G["R"], accent)
+    q.end()
+    return pm
 
 
-def _label(st, win, G, rgb):
-    """Etiqueta: la carátula recortada en círculo (o el color de la portada), título en arco y agujero central."""
-    img = win.cover.img
+def _flat(w, h, G, wood, accent, dpr):
+    """Ligera: madera y disco en una sola imagen."""
+    pm, q = _pixmap(w, h, dpr)
+    _wood(q, 0, 0, w, h, G, wood, accent)
+    _disc(q, G["cx"], G["cy"], G["R"], accent)
+    q.end()
+    return pm
+
+
+def _sheen(G, accent, dpr):
+    """Reflejo cónico de encima: brillo suave sobre etiqueta y letras, que no gira con el disco."""
+    R = G["R"]
+    pm, q = _pixmap(2 * R, 2 * R, dpr)
+    q.setBrush(_wedge(R, R, 40, 14, accent, 1.6))
+    q.drawEllipse(QPointF(R, R), R - 1, R - 1)
+    q.end()
+    return pm
+
+
+def _label(st, win, G, accent):
+    """Etiqueta del color de la carátula (acento): papel con anillos, título en arco, «33⅓» y eje metálico."""
     Rl, dpr = vinyl.LABEL * G["R"], win.devicePixelRatioF()
-    title = (win.snap or {}).get("title", "") or ""
-    key = (img.cacheKey() if isinstance(img, QImage) else None, rgb, round(Rl), dpr, title)
-    if st.get("lb_key") == key:
-        return st["lb"]
     s = 2 * Rl
-    pm = QPixmap(round(s * dpr), round(s * dpr))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.transparent)
-    q = QPainter(pm)
-    q.setRenderHint(QPainter.Antialiasing)
+    pm, q = _pixmap(s, s, dpr)
     q.setRenderHint(QPainter.SmoothPixmapTransform)
-    clip = QPainterPath()
-    clip.addEllipse(QPointF(Rl, Rl), Rl, Rl)
-    q.setClipPath(clip)
-    if isinstance(img, QImage) and not img.isNull():
-        q.drawImage(QRectF(0, 0, s, s), img)
-        band = QColor(0, 0, 0, 110)
-    else:
-        g = QRadialGradient(QPointF(0.8 * Rl, 0.7 * Rl), 1.3 * Rl)
-        g.setColorAt(0, QColor(*color.mix(rgb, (255, 255, 255), 0.18)))
-        g.setColorAt(1, QColor(*color.mix(rgb, (0, 0, 0), 0.35)))
-        q.fillRect(QRectF(0, 0, s, s), g)
-        band = QColor(0, 0, 0, 40)
-    q.setClipping(False)
+    g = QRadialGradient(QPointF(0.75 * Rl, 0.65 * Rl), 1.4 * Rl)
+    g.setColorAt(0, _c(color.mix(accent, (255, 255, 255), 0.16)))
+    g.setColorAt(1, _c(color.mix(accent, (0, 0, 0), 0.38)))
+    q.setBrush(g)
+    q.drawEllipse(QPointF(Rl, Rl), Rl, Rl)
     edge = QRadialGradient(QPointF(Rl, Rl), Rl)  # borde algo más oscuro: la etiqueta está pegada, no flota
     edge.setColorAt(0.8, QColor(0, 0, 0, 0))
     edge.setColorAt(1, QColor(0, 0, 0, 90))
-    q.setPen(Qt.NoPen)
     q.setBrush(edge)
     q.drawEllipse(QPointF(Rl, Rl), Rl, Rl)
     q.setBrush(Qt.NoBrush)
-    q.setPen(QPen(band, 0.18 * Rl))  # banda bajo el título (legible sobre cualquier carátula)
+    q.setPen(QPen(QColor(0, 0, 0, 70), 0.18 * Rl))  # banda bajo el título
     q.drawEllipse(QPointF(Rl, Rl), 0.80 * Rl, 0.80 * Rl)
-    q.setPen(QPen(QColor(255, 255, 255, 40), 0.8))
+    q.setPen(QPen(QColor(255, 255, 255, 50), 0.8))
     q.drawEllipse(QPointF(Rl, Rl), 0.90 * Rl, 0.90 * Rl)
+    q.drawEllipse(QPointF(Rl, Rl), 0.42 * Rl, 0.42 * Rl)
+    title = (win.snap or {}).get("title", "") or ""
+    tc = color.legible(CREAM, color.mix(accent, (0, 0, 0), 0.5), 4.5)
     if title:
         text = title.upper()[:28]
         font = _font(st, 0.12 * Rl, caps=True)
         fm = QFontMetricsF(font)
         q.setFont(font)
-        tc = color.legible(CREAM, (40, 40, 40), 4.5)
         track = 0.14 * font.pixelSize()
         advs = [fm.horizontalAdvance(c) + track for c in text]
         rr = 0.80 * Rl - 0.5 * (fm.ascent() - fm.descent())
-        total = sum(advs) / rr
-        a = -math.pi / 2 - total / 2  # centrado arriba, leyendo en sentido horario
+        a = -math.pi / 2 - sum(advs) / rr / 2  # centrado arriba, leyendo en sentido horario
+        q.setPen(_c(tc))
         for c, adv in zip(text, advs):
             ang = a + adv / 2 / rr
             q.setTransform(QTransform(-math.sin(ang), math.cos(ang), -math.cos(ang), -math.sin(ang),
                                       Rl + rr * math.cos(ang), Rl + rr * math.sin(ang)))
-            q.setPen(QColor(*tc))
             q.drawText(QPointF(-(adv - track) / 2, 0), c)
             a += adv / rr
         q.resetTransform()
-        f2 = _font(st, 0.10 * Rl, italic=True)
-        q.setFont(f2)
-        q.setPen(QColor(*tc, 200))
-        q.drawText(QRectF(0, 1.18 * Rl, s, 0.3 * Rl), Qt.AlignHCenter | Qt.AlignTop, "33⅓")
+    q.setFont(_font(st, 0.10 * Rl, italic=True))
+    q.setPen(_c(tc, 200))
+    q.drawText(QRectF(0, 1.18 * Rl, s, 0.3 * Rl), Qt.AlignHCenter | Qt.AlignTop, "33⅓")
     hole = QRadialGradient(QPointF(Rl, Rl), 0.11 * Rl)  # eje metálico y agujero
     hole.setColorAt(0, QColor(30, 30, 32))
     hole.setColorAt(0.5, QColor(50, 50, 54))
@@ -283,274 +315,635 @@ def _label(st, win, G, rgb):
     q.setBrush(hole)
     q.drawEllipse(QPointF(Rl, Rl), 0.11 * Rl, 0.11 * Rl)
     q.end()
-    st["lb_key"], st["lb"] = key, pm
     return pm
 
 
-def _arm(st, win, G, rgb):
+def _lamp(G, h, warm, second, dpr):
+    """Capa del estribillo: flexo arriba, cono de luz al 10 %, charco de luz en el disco y luz de canto (2.º color).
+
+    Devuelve (pixmap, x, y) con el origen de la caja en coordenadas de pantalla."""
+    cx, cy, R = G["cx"], G["cy"], G["R"]
+    x, y = cx - 1.7 * R, -0.05 * h
+    bw, bh = 3.0 * R, cy + 1.2 * R - y
+    pm, q = _pixmap(bw, bh, dpr)
+    q.translate(-x, -y)
+    lx, ly = cx - 0.35 * R, 0.035 * h  # boca del flexo
+    pool = (cx - 0.12 * R, cy - 0.08 * R)
+    cone = QPolygonF([QPointF(lx - 0.10 * R, ly), QPointF(lx + 0.10 * R, ly),
+                      QPointF(pool[0] + 1.05 * R, pool[1] + 0.2 * R), QPointF(pool[0] - 1.05 * R, pool[1] + 0.2 * R)])
+    g = QLinearGradient(0, ly, 0, pool[1] + 0.2 * R)
+    g.setColorAt(0, _c(warm, 46))
+    g.setColorAt(0.6, _c(warm, 22))
+    g.setColorAt(1, _c(warm, 0))
+    q.setBrush(g)
+    q.drawPolygon(cone)
+    pg = QRadialGradient(QPointF(*pool), 1.1 * R)
+    pg.setColorAt(0, _c(warm, 40))
+    pg.setColorAt(0.6, _c(warm, 14))
+    pg.setColorAt(1, _c(warm, 0))
+    q.setBrush(pg)
+    q.drawEllipse(QPointF(*pool), 1.1 * R, 0.85 * R)
+    q.setBrush(QColor(14, 12, 12))  # pantalla del flexo (se intuye arriba)
+    q.drawPolygon(QPolygonF([QPointF(lx - 0.07 * R, ly - 0.16 * R), QPointF(lx + 0.07 * R, ly - 0.16 * R),
+                             QPointF(lx + 0.13 * R, ly), QPointF(lx - 0.13 * R, ly)]))
+    q.setPen(QPen(_c(color.mix(warm, (255, 255, 255), 0.5), 230), 2.0))
+    q.drawLine(QPointF(lx - 0.12 * R, ly), QPointF(lx + 0.12 * R, ly))
+    rim = QConicalGradient(QPointF(cx, cy), 95)  # luz de canto del segundo color, que se apaga en las puntas
+    for t, al in ((0.0, 0), (0.08, 120), (0.17, 160), (0.26, 120), (0.31, 0), (1.0, 0)):
+        rim.setColorAt(t, _c(second, al))
+    q.setPen(QPen(rim, 2.4))
+    q.setBrush(Qt.NoBrush)
+    q.drawEllipse(QPointF(cx, cy), R - 1.2, R - 1.2)
+    q.end()
+    return pm, x, y
+
+
+def _ring_pm(accent, dpr):
+    """Anillo de luz del drop (radio 0,97 del pixmap): resplandor del acento y núcleo claro."""
+    S = 256
+    pm, q = _pixmap(2 * S, 2 * S, 1)
+    q.setBrush(Qt.NoBrush)
+    for wd, a in ((22, 30), (11, 70)):
+        q.setPen(QPen(_c(accent, a), wd))
+        q.drawEllipse(QPointF(S, S), 0.93 * S, 0.93 * S)
+    q.setPen(QPen(_c(color.mix(accent, (255, 255, 255), 0.6), 235), 3))
+    q.drawEllipse(QPointF(S, S), 0.93 * S, 0.93 * S)
+    q.end()
+    return pm
+
+
+def _glow(rgb):
+    """Punto de luz 64×64 (polvo, chispas, fogonazo)."""
+    pm, q = _pixmap(64, 64, 1)
+    g = QRadialGradient(32, 32, 32)
+    g.setColorAt(0, _c(color.mix(rgb, (255, 255, 255), 0.7)))
+    g.setColorAt(0.3, _c(rgb, 110))
+    g.setColorAt(1, _c(rgb, 0))
+    q.fillRect(QRectF(0, 0, 64, 64), g)
+    q.end()
+    return pm
+
+
+def _veil(rx, ry, dpr):
+    """Sombra suave detrás de la columna de letra."""
+    pm, q = _pixmap(2 * rx, 2 * ry, dpr)
+    q.translate(rx, ry)
+    q.scale(1, ry / rx)
+    g = QRadialGradient(0, 0, rx)
+    g.setColorAt(0, QColor(0, 0, 0, 150))
+    g.setColorAt(0.6, QColor(0, 0, 0, 80))
+    g.setColorAt(1, QColor(0, 0, 0, 0))
+    q.setBrush(g)
+    q.drawEllipse(QPointF(0, 0), rx, rx)
+    q.end()
+    return pm
+
+
+def _arm(G, accent, dpr):
     """Brazo estilizado en coordenadas locales: pivote en (0, 0) y aguja en (L, 0). Con su sombra."""
     px, py = G["piv"]
     D = math.hypot(G["cx"] - px, G["cy"] - py)
-    L, R, dpr = 0.82 * D, G["R"], win.devicePixelRatioF()
-    key = (round(L), round(R), rgb, dpr)
-    if st.get("arm_key") != key:
-        left, hh = 0.24 * R, 0.30 * R
-        wpx = L + left + 0.08 * R
-        out = []
-        for shadow in (False, True):
-            pm = QPixmap(round(wpx * dpr), round(hh * dpr))
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.Antialiasing)
-            q.translate(left, hh / 2)
-            metal = QLinearGradient(0, -0.02 * R, 0, 0.02 * R)
-            metal.setColorAt(0, QColor(235, 235, 238))
-            metal.setColorAt(0.5, QColor(150, 150, 156))
-            metal.setColorAt(1, QColor(70, 70, 76))
-            q.setPen(Qt.NoPen)
-            q.setBrush(QColor(28, 28, 30))  # contrapeso
-            q.drawRoundedRect(QRectF(-0.22 * R, -0.045 * R, 0.12 * R, 0.09 * R), 0.02 * R, 0.02 * R)
-            q.setBrush(metal)
-            q.drawRoundedRect(QRectF(-0.11 * R, -0.011 * R, 0.86 * L + 0.11 * R, 0.022 * R), 0.01 * R, 0.01 * R)
-            q.save()
-            q.translate(0.86 * L, 0)
-            q.rotate(-18)  # cápsula en ángulo, como un brazo en S simplificado
-            q.setBrush(QColor(24, 24, 26))
-            hl = (L - 0.86 * L) / math.cos(math.radians(18))
-            q.drawRoundedRect(QRectF(-0.01 * R, -0.032 * R, hl + 0.05 * R, 0.064 * R), 0.012 * R, 0.012 * R)
-            q.setBrush(QColor(*color.legible(rgb, (24, 24, 26), 3.0)))  # filo del color de la portada
-            q.drawRect(QRectF(0.02 * R, -0.032 * R, hl, 0.008 * R))
-            q.restore()
-            pv = QRadialGradient(QPointF(-0.02 * R, -0.02 * R), 0.10 * R)  # pivote
-            pv.setColorAt(0, QColor(210, 210, 215))
-            pv.setColorAt(1, QColor(45, 45, 50))
-            q.setBrush(pv)
-            q.drawEllipse(QPointF(0, 0), 0.075 * R, 0.075 * R)
-            q.setBrush(QColor(20, 20, 22))
-            q.drawEllipse(QPointF(0, 0), 0.025 * R, 0.025 * R)
-            if shadow:
-                q.resetTransform()
-                q.setCompositionMode(QPainter.CompositionMode_SourceIn)
-                q.fillRect(QRectF(0, 0, wpx, hh), QColor(0, 0, 0, 255))
-            q.end()
-            out.append(pm)
-        st["arm_key"], st["arm"] = key, (out[0], out[1], left, hh, L, D)
-    return st["arm"]
+    L, R = 0.82 * D, G["R"]
+    left, hh = 0.24 * R, 0.30 * R
+    wpx = L + left + 0.08 * R
+    out = []
+    for shadow in (False, True):
+        pm, q = _pixmap(wpx, hh, dpr)
+        q.translate(left, hh / 2)
+        metal = QLinearGradient(0, -0.02 * R, 0, 0.02 * R)
+        metal.setColorAt(0, QColor(235, 235, 238))
+        metal.setColorAt(0.5, QColor(150, 150, 156))
+        metal.setColorAt(1, QColor(70, 70, 76))
+        q.setBrush(QColor(28, 28, 30))  # contrapeso
+        q.drawRoundedRect(QRectF(-0.22 * R, -0.045 * R, 0.12 * R, 0.09 * R), 0.02 * R, 0.02 * R)
+        q.setBrush(metal)
+        q.drawRoundedRect(QRectF(-0.11 * R, -0.011 * R, 0.86 * L + 0.11 * R, 0.022 * R), 0.01 * R, 0.01 * R)
+        q.save()
+        q.translate(0.86 * L, 0)
+        q.rotate(-18)  # cápsula en ángulo, como un brazo en S simplificado
+        q.setBrush(QColor(24, 24, 26))
+        hl = (L - 0.86 * L) / math.cos(math.radians(18))
+        q.drawRoundedRect(QRectF(-0.01 * R, -0.032 * R, hl + 0.05 * R, 0.064 * R), 0.012 * R, 0.012 * R)
+        q.setBrush(_c(accent))  # filo del color de la portada
+        q.drawRect(QRectF(0.02 * R, -0.032 * R, hl, 0.008 * R))
+        q.restore()
+        pv = QRadialGradient(QPointF(-0.02 * R, -0.02 * R), 0.10 * R)  # pivote
+        pv.setColorAt(0, QColor(210, 210, 215))
+        pv.setColorAt(1, QColor(45, 45, 50))
+        q.setBrush(pv)
+        q.drawEllipse(QPointF(0, 0), 0.075 * R, 0.075 * R)
+        q.setBrush(QColor(20, 20, 22))
+        q.drawEllipse(QPointF(0, 0), 0.025 * R, 0.025 * R)
+        if shadow:
+            q.resetTransform()
+            q.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            q.fillRect(QRectF(0, 0, wpx, hh), QColor(0, 0, 0, 255))
+        q.end()
+        out.append(pm)
+    return out[0], out[1], left, hh, L, D
 
 
-def _draw_arm(p, st, win, G, rgb, pos, dur):
-    pm, shadow, left, hh, L, D = _arm(st, win, G, rgb)
+def _layers(st, win, w, h, G, accent, second, wood, light):
+    """Hornea las capas: las principales en el primer fotograma, las secundarias una por fotograma."""
+    dpr = win.devicePixelRatioF()
+    title = (win.snap or {}).get("title", "")
+    key = (w, h, accent, second, win.reserved, light, dpr, title)
+    if st.get("bg_key") != key:
+        st["bg_key"] = key
+        if light:
+            st["flat"] = _flat(w, h, G, wood, accent, dpr)
+        else:
+            st["far"], st["disc"] = _far(w, h, G, wood, accent, dpr), _disc_pm(G, accent, dpr)
+        st["label"] = _label(st, win, G, accent)
+        st["arm"] = _arm(G, accent, dpr)
+        st["glow"] = _glow(color.mix(accent, (255, 230, 200), 0.4))
+        st["veil"] = _veil(0.30 * w, 0.30 * h, dpr)
+        st["sheen"] = st["lamp"] = st["ring"] = None
+        return
+    if st["sheen"] is None:
+        st["sheen"] = _sheen(G, accent, dpr)
+    elif st["ring"] is None:
+        st["ring"] = _ring_pm(accent, dpr)
+    elif st["lamp"] is None:
+        st["lamp"] = _lamp(G, h, color.mix((255, 232, 200), second, 0.15), second, dpr)
+    elif st.get("sleeve") is None or st.get("sleeve_img") != _cover_key(win):
+        st["sleeve_img"] = _cover_key(win)
+        st["sleeve"] = _sleeve(win, h, accent, dpr)
+
+
+def _cover_key(win):
+    img = getattr(win.cover, "img", None)
+    return img.cacheKey() if isinstance(img, QImage) and not img.isNull() else None
+
+
+SLEEVE, SLEEVE_TILT = 0.40, -7.0  # lado de la funda (·alto) y su giro
+
+
+def _sleeve(win, h, accent, dpr):
+    """Funda del disco apoyada abajo a la izquierda (la carátula de verdad, o cartón del acento) y el disco que
+    asoma de ella. Devuelve (disco, funda): el disco se pinta debajo y se desliza fuera con el estribillo."""
+    S = SLEEVE * h
+    r = 0.47 * S
+    rec, q = _pixmap(2 * r, 2 * r, dpr)  # disco que asoma: surcos y etiqueta del acento
+    q.setBrush(QColor(10, 10, 11))
+    q.drawEllipse(QPointF(r, r), r, r)
+    q.setBrush(Qt.NoBrush)
+    for k in range(18):
+        q.setPen(QPen(QColor(255, 255, 255, 10 + 8 * (k % 3 == 0)), 0.8))
+        q.drawEllipse(QPointF(r, r), r * (0.4 + 0.033 * k), r * (0.4 + 0.033 * k))
+    q.setPen(Qt.NoPen)
+    q.setBrush(_c(color.mix(accent, (0, 0, 0), 0.15)))
+    q.drawEllipse(QPointF(r, r), 0.32 * r, 0.32 * r)
+    q.setBrush(QColor(20, 20, 22))
+    q.drawEllipse(QPointF(r, r), 0.04 * r, 0.04 * r)
+    q.end()
+    D = S * 1.2  # caja con sitio para el giro
+    sl, q = _pixmap(D, D, dpr)
+    q.setRenderHint(QPainter.SmoothPixmapTransform)
+    q.translate(D / 2, D / 2)
+    q.rotate(SLEEVE_TILT)
+    box = QRectF(-S / 2, -S / 2, S, S)
+    q.setBrush(QColor(0, 0, 0, 120))  # sombra sobre la madera
+    q.drawRect(box.translated(0.03 * S, 0.04 * S))
+    img = getattr(win.cover, "img", None)
+    if _cover_key(win) is not None:
+        q.drawImage(box, img)
+        q.fillRect(box, QColor(0, 0, 0, 105))  # cartón viejo: algo apagada, no compite con la letra
+    else:
+        g = QLinearGradient(box.topLeft(), box.bottomRight())
+        g.setColorAt(0, _c(color.mix(NIGHT, accent, 0.40)))
+        g.setColorAt(1, _c(color.mix(NIGHT, accent, 0.15)))
+        q.fillRect(box, g)
+        q.setPen(QPen(_c(accent, 120), 1.2))
+        q.setBrush(Qt.NoBrush)
+        for k in range(4):
+            q.drawEllipse(QPointF(0, 0), (0.12 + 0.08 * k) * S, (0.12 + 0.08 * k) * S)
+        q.setPen(Qt.NoPen)
+    q.setBrush(Qt.NoBrush)
+    q.setPen(QPen(QColor(255, 240, 220, 40), 1.0))  # canto gastado
+    q.drawRect(box.adjusted(1, 1, -1, -1))
+    q.setPen(Qt.NoPen)
+    q.fillRect(QRectF(S / 2 - 0.035 * S, -S / 2, 0.035 * S, S), QColor(0, 0, 0, 90))  # boca de la funda
+    q.end()
+    return rec, sl
+
+
+# --- letra ---
+
+def _lines(st, win):
+    """Líneas con palabras: (inicios, finales, índice en win.lines). Una vez por letra."""
+    key = (id(win.lines), len(win.lines))
+    F = st.get("F")
+    if F is None or F[0] != key:
+        js = [j for j, ln in enumerate(win.lines) if lyrics.words(ln[1])]
+        times = [win.lines[j][0] for j in js]
+        ends = []
+        for j in js:
+            m = win.model[j] if j < len(win.model) else None
+            nxt = win.lines[j + 1][0] if j + 1 < len(win.lines) else win.lines[j][0] + 6
+            ends.append(m["end"] if m and m.get("end", 0) > win.lines[j][0] else nxt)
+        F = st["F"] = (key, times, ends, js)
+    return F[1], F[2], F[3]
+
+
+def _line(st, win, k, h, R, dur, tones):
+    """Datos fijos de la línea con palabras k: tiempos, caídas, filas de la línea pequeña y letras en el disco."""
+    lines = _cache(st, "lines", 12)
+    d = lines.get(k)
+    if d is not None:
+        return d
+    times_f, ends_f, js = _lines(st, win)
+    j = js[k]
+    start, text = win.lines[j]
+    words = lyrics.words(text)
+    nxt = times_f[k + 1] if k + 1 < len(times_f) else start + 6
+    times = list(lyrics.word_times(win.lines, j))
+    if len(times) != len(words):
+        times = [start] * len(words)
+    falls = vinyl.fall_times(times, nxt)
+    m = win.model[j] if j < len(win.model) else None
+    agent = m["agent"] if m else None
+    voice = tones[1] if agent == "v2" else color.mix(tones[0], tones[1], 0.5) if agent == "v1000" else tones[0]
+    bgs = [x[3] for x in m["words"]] if m and len(m["words"]) == len(words) else [False] * len(words)
+    arc_rgb = color.mix((226, 220, 210), voice, 0.28)
+    # letras del surco: cada palabra en su vuelta de la espiral, centrada donde aterrizó
+    fa = QFontMetricsF(_font(st, ARC * h, caps=True))
+    track = 0.14 * _font(st, ARC * h, caps=True).pixelSize()
+    advs = [[fa.horizontalAdvance(c) + track for c in wd.upper()] for wd in words]
+    halves = [sum(a) / 2 for a in advs]
+    radii = [vinyl.spiral(f) * R for f in falls]
+    centers = vinyl.word_centers(falls, halves, radii, 0.5 * ARC * h, dur)
+    glyphs, owner, angles, rrs = [], [], [], []
+    for i, wd in enumerate(words):
+        start_deg = centers[i] + math.degrees(halves[i] / radii[i])
+        for c, a in zip(wd.upper(), vinyl.arc_layout(advs[i], radii[i], start_deg)):
+            if c.strip():
+                glyphs.append(c)
+                owner.append(i)
+                angles.append(a)
+                rrs.append(radii[i])
+    # línea pequeña: 1 o 2 filas partidas por el 55 % (sin palabra huérfana); si no cabe, letra un 8 % menor
+    sp, maxw = SMALL * h, st["maxw"]
+    for _ in range(6):
+        fm = QFontMetricsF(_font(st, sp))
+        widths = [fm.horizontalAdvance(wd) for wd in words]
+        rows = vinyl.split_rows(widths, 0.28 * sp, maxw)
+        if rows is not None:
+            break
+        sp *= 0.92
+    if rows is None:
+        rows = kinetic.wrap(widths, 0.28 * sp, maxw)
+    place = [None] * len(words)
+    for r, row in enumerate(rows):
+        x = 0.0
+        for i in row:
+            place[i] = (x, r)
+            x += widths[i] + 0.28 * sp
+    d = {"words": words, "times": times, "falls": falls, "voice": voice, "bgs": bgs, "arc_rgb": arc_rgb,
+         "glyphs": glyphs, "owner": owner, "angles": angles, "rrs": rrs, "short": nxt - start < 1.0,
+         "mid": centers, "radii": radii, "sp": sp, "widths": widths, "place": place, "rows": len(rows),
+         "ascent": fm.ascent(), "start": start}
+    lines[k] = d
+    return d
+
+
+def _row(p, st, win, d, pos, x0, y, alpha, dy, t_in, accent):
+    """Línea pequeña: pendientes 0,5 (suben antes de sonar), activa entera y subrayada, cantadas 0,38."""
+    if alpha <= 0.004:
+        return
+    sp, n = d["sp"], len(d["words"])
+    lh = 1.12 * sp
+    pad = _pad(sp)
+    for i, wd in enumerate(d["words"]):
+        pm = _text(st, win, wd, sp, CREAM, False)
+        if pm is None:
+            continue
+        e = out_quint((pos - t_in - stagger(i, n, 0.24)) / 0.22)  # ola: huecos que se acortan
+        tw, tf = pos - d["times"][i], pos - d["falls"][i]
+        a = alpha * e * vinyl.row_alpha(tw, tf)
+        if a <= 0.004:
+            continue
+        x, r = d["place"][i]
+        top = y + r * lh + dy + 0.3 * sp * (1 - e)
+        p.setOpacity(a)
+        p.drawPixmap(QPointF(x0 + x - pad, top - pad), pm)
+        if 0 <= tw and tf < 0:  # subrayado de la activa: la aguja de la palabra
+            prog = clamp(tw / max(0.05, d["falls"][i] - d["times"][i]))
+            uy = top + d["ascent"] + 0.2 * sp
+            p.setOpacity(0.25 * a)
+            p.fillRect(QRectF(x0 + x, uy, d["widths"][i], 1.6), _c(CREAM))
+            p.setOpacity(a)
+            p.fillRect(QRectF(x0 + x, uy, d["widths"][i] * prog, 1.6), _c(accent))
+
+
+def _prebake(st, win, d, voice):
+    """Con lo que sobre del presupuesto: la línea siguiente (pequeña) y su primera palabra grande."""
+    for wd in d["words"]:
+        if st.get("baked", 0) >= BAKES:
+            return
+        _text(st, win, wd, d["sp"], CREAM, False)
+    if d["words"]:
+        _text(st, win, d["words"][0], BIG * st["h"] * (0.7 if d["bgs"][0] else 1.0), voice, True)
+
+
+def paint(win, p, now, w, h):
+    st = vistas.state(win, KEY)
+    st["baked"] = 0
+    light = win.quality.light
+    pal = tuple(tuple(c) for c in (win.snap or {}).get("palette") or (win.rgb,))
+    if st.get("pal") != (pal, tuple(win.rgb)):
+        st["pal"] = (pal, tuple(win.rgb))
+        accent = vinyl.tone(tuple(win.rgb))
+        second = vinyl.tone(color.duet(list(pal), NIGHT))
+        green = 50 <= 360 * color._hue(accent) <= 160  # verdes y amarillos sobre madera: menos, o sale oliva
+        wood = color.mix(WOOD, accent, 0.04 if green else 0.07)
+        st["tones"] = (accent, second, wood, color.mix(wood, (0, 0, 0), 0.55))
+    accent, second, wood, veil_rgb = st["tones"]
+    G = _geo(win, w, h)
+    st["maxw"], st["h"] = G["maxw"], h
+    cx, cy, R = G["cx"], G["cy"], G["R"]
+    _layers(st, win, w, h, G, accent, second, wood, light)
+    snap = win.snap
+    pos = win.position() if snap else 0.0
+    dur = (snap or {}).get("duration") or 0
+    A = arc.read(win, st, now, pos)
+    ddt = now - win.drop_t
+    col = vinyl.collect(ddt)
+    rot = vinyl.rotation(pos, dur, ddt)
+    p.setOpacity(1.0)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
+    p.setRenderHint(QPainter.Antialiasing, not light)
+    # --- capas: madera (lejos) y disco (medio, con zoom) ---
+    if light:
+        p.drawPixmap(0, 0, st["flat"])
+        M = QTransform()
+        cam = (0.0, 0.0)
+    else:
+        dx, dy, zoom = arc.camera(pos, A.lift, A.beat, A.drop)
+        vistas.blit(p, st["far"], w / 2 + FAR * dx * w, h / 2 + FAR * dy * w, min(1.04, zoom), 1.0)
+        zm = 1 + 0.6 * (zoom - 1) - 0.015 * col
+        M = QTransform().translate(cx + MID * dx * w, cy + MID * dy * w).scale(zm, zm).translate(-cx, -cy)
+        cam = (dx * w, dy * w)
+        p.setTransform(M)
+        vistas.blit(p, st["disc"], cx, cy)
+    if st.get("sleeve") is not None:  # funda abajo a la izquierda (capa media): el disco asoma más en el estribillo
+        rec, sl = st["sleeve"]
+        S = SLEEVE * h
+        fx, fy = G["x0"] + 0.30 * S + MID * cam[0], 0.98 * h + MID * cam[1]
+        out = (0.22 + 0.16 * A.chorus - 0.08 * A.outro) * S
+        t = math.radians(SLEEVE_TILT)
+        p.resetTransform()
+        vistas.blit(p, rec, fx + out * math.cos(t), fy - 0.03 * S + out * math.sin(t))
+        vistas.blit(p, sl, fx, fy, 1.0, 0.85)
+    p.setTransform(QTransform().translate(cx, cy).rotate(rot) * M)
+    vistas.blit(p, st["label"], 0, 0)
+    # --- letras en el surco: de la más nueva a la más vieja, con tope ---
+    times_f, ends_f, js = _lines(st, win) if win.lines else ([], [], [])
+    tones = (accent, second)
+    newest = bisect.bisect_right(times_f, pos) - 1  # las palabras caen al surco después de empezar su línea
+    cap = CAP_LIGHT if light else CAP_HIGH
+    rank = 0
+    px_arc = ARC * h
+    for k in range(newest, max(-1, newest - 8), -1):
+        if rank >= cap:
+            break
+        d = _line(st, win, k, h, R, dur, tones)
+        for g in range(len(d["glyphs"]) - 1, -1, -1):
+            if rank >= cap:
+                break
+            i = d["owner"][g]
+            dt = pos - d["falls"][i]
+            if dt < 0:
+                continue
+            arrive = smooth((vinyl.fall(dt, d["short"]) - 0.55) / 0.45)
+            a = ARC_ALPHA * vinyl.letter_alpha(rank, cap) * arrive
+            rank += 1
+            if a <= 0.01:
+                continue
+            phi = d["angles"][g] + rot
+            if not light:
+                a = min(1.0, a * (0.75 + 0.6 * vinyl.glint(phi)))  # brilla al pasar por el reflejo
+            pm = _glyph(st, win, d["glyphs"][g], px_arc, d["arc_rgb"])
+            r = math.radians(phi)
+            s, c = math.sin(r), math.cos(r)
+            rr = d["rrs"][g]
+            p.setTransform(QTransform(s, -c, c, s, cx + rr * c, cy + rr * s) * M)
+            vistas.blit(p, pm, 0, 0, 1.0, a)
+    p.setTransform(M)
+    # --- drop: anillos de luz que recorren los surcos hacia dentro ---
+    if st["ring"] is not None:
+        for sc, a in vinyl.rings(ddt):
+            vistas.blit(p, st["ring"], cx, cy, sc * 0.97 * R / (0.93 * 256), a)
+    # --- estribillo: el flexo se enciende (parpadeo corto al prender); final: se apaga ---
+    lamp_on = A.chorus * (1 - A.outro)
+    if 0.05 < A.chorus < 0.5:
+        lamp_on *= 0.6 + 0.4 * (math.sin(pos * 37) > -0.3)  # el fluorescente duda al encenderse
+    if st["lamp"] is not None and lamp_on > 0.01:
+        lp, lx, ly = st["lamp"]
+        p.setOpacity(lamp_on)
+        p.drawPixmap(QPointF(lx, ly), lp)
+    # --- reflejo cónico de encima: gira +3° con el golpe; brilla más en el estribillo y tras el drop ---
+    if st["sheen"] is not None:
+        tail = clamp((ddt - 0.12) / 0.2) * (1 - smooth((ddt - 0.4) / 1.2)) if ddt >= 0 else 0.0
+        p.setTransform(QTransform().translate(cx, cy).rotate(vinyl.sheen_turn(A.beat)) * M)
+        vistas.blit(p, st["sheen"], 0, 0, 1.0, 0.7 + 0.3 * A.lift + 0.8 * tail)
+        if tail > 0.01:  # etiqueta encendida tras la caída de la aguja
+            vistas.blit(p, st["glow"], 0, 0, 2.6 * vinyl.LABEL * R / 32, 0.35 * tail)
+        p.setTransform(M)
+    _draw_arm(p, st, G, pos, dur, ddt, M)
+    _sparks(p, st, G, pos, dur, ddt, light, M)
+    f = vinyl.flash(ddt)
+    if f:
+        vistas.blit(p, st["glow"], cx, cy, 2.6 * R / 32, f / 0.16 * 0.9)
+    p.resetTransform()
+    # --- polvo en la luz (cerca, ×1,3): más en el estribillo, poco en el final ---
+    n = round((10 + 16 * A.chorus) * (1 - 0.7 * A.outro) * (0.3 if light else 1.0))
+    if n:
+        bx, by, bw, bh = cx - 1.3 * R + NEAR * cam[0], 0.05 * h + NEAR * cam[1], 2.2 * R, cy + 0.6 * R
+        glow = st["glow"]
+        for k in range(min(DUST_MAX, n)):
+            x, y, a = vinyl.dust(k, pos, n)
+            a *= 0.22 + 0.45 * lamp_on
+            if a > 0.01:
+                s = (1.5 + 2.5 * ((k * 0.381966) % 1)) / 32
+                vistas.blit(p, glow, bx + x * bw, by + y * bh, s, a)
+    dim = 0.15 * col + 0.30 * A.outro + 0.12 * (1 - A.lift) * (1 - A.chorus)  # recogida, final y penumbra de estrofa
+    if dim > 0.005:
+        p.setOpacity(1.0)
+        p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, round(255 * min(0.5, dim))))
+    p.setOpacity(1.0)
+    if vistas.status(win, p, color.legible(accent, veil_rgb)):
+        return
+    _lyrics(p, st, win, pos, h, G, accent, veil_rgb, tones, dur, ddt, M, A.lift)
+    p.resetTransform()
+    p.setOpacity(1.0)
+
+
+def _draw_arm(p, st, G, pos, dur, ddt, M):
+    pm, shadow, left, hh, L, D = st["arm"]
     px, py = G["piv"]
     R = G["R"]
     tc = math.degrees(math.atan2(G["cy"] - py, G["cx"] - px))
     rest = vinyl.arm_reach(D, L, 1.16 * R)
     play = vinyl.arm_reach(D, L, vinyl.needle(pos, dur) * R)
     k = vinyl.arm_in(pos, dur)
-    ang = tc - (rest + (play - rest) * k)
-    lift = 1 - k
+    kick = vinyl.arm_kick(ddt)
+    ang = tc - (rest + (play - rest) * k) - kick
+    lift = max(1 - k, 0.25 * max(0.0, kick))
     dpr = pm.devicePixelRatio()
     src = QRectF(pm.rect())
     dst = QRectF(-left, -hh / 2, pm.width() / dpr, pm.height() / dpr)
     so = 0.02 * R + 0.05 * R * lift  # en el aire la sombra se separa
-    p.setTransform(QTransform().translate(px + so, py + 1.4 * so).rotate(ang).scale(1 + 0.03 * lift, 1 + 0.03 * lift))
+    sc = 1 + 0.03 * lift
+    p.setTransform(QTransform().translate(px + so, py + 1.4 * so).rotate(ang).scale(sc, sc) * M)
     p.setOpacity(0.45 - 0.15 * lift)
     p.drawPixmap(dst, shadow, src)
-    p.setTransform(QTransform().translate(px, py).rotate(ang).scale(1 + 0.03 * lift, 1 + 0.03 * lift))
+    p.setTransform(QTransform().translate(px, py).rotate(ang).scale(sc, sc) * M)
     p.setOpacity(1.0)
     p.drawPixmap(dst, pm, src)
-    p.resetTransform()
+    st["tip"] = (px + L * math.cos(math.radians(ang)), py + L * math.sin(math.radians(ang)))
+    p.setTransform(M)
 
 
-def _line(st, win, j, h, R):
-    """Datos fijos de la línea j: palabras, tiempos, caídas, voz y ángulo de cada letra en el disco."""
-    lines = _cache(st, "lines")
-    d = lines.get(j)
-    if d is not None:
-        return d
-    start, text = win.lines[j]
-    words = lyrics.words(text)
-    end = win.lines[j + 1][0] if j + 1 < len(win.lines) else start + 6
-    times = lyrics.word_times(win.lines, j) if words else []
-    if len(times) != len(words):
-        times = [start] * len(words)
-    falls = vinyl.fall_times(times, end)
-    m = win.model[j] if j < len(win.model) else None
-    voice = win._voice(m["agent"]) if m else tuple(win.rgb)
-    bgs = [x[3] for x in m["words"]] if m and len(m["words"]) == len(words) else [False] * len(words)
-    arc_rgb = color.mix((226, 220, 210), voice, 0.28)
-    px = ARC * h
-    advs = [[_glyph(st, win, c, px, arc_rgb)[1] for c in wd.upper()] for wd in words]
-    halves = [sum(a) / 2 for a in advs]
-    radii = [vinyl.spiral(f) * R for f in falls]
-    centers = vinyl.word_centers(falls, halves, radii, 0.5 * px)
-    glyphs, owner, angles, rrs = [], [], [], []
-    for i, wd in enumerate(words):  # cada palabra en su vuelta de la espiral, centrada donde aterrizó
-        start_deg = centers[i] + math.degrees(halves[i] / radii[i])
-        for c, a in zip(wd.upper(), vinyl.arc_layout(advs[i], radii[i], start_deg)):
-            glyphs.append(c)
-            owner.append(i)
-            angles.append(a)
-            rrs.append(radii[i])
-    d = {"words": words, "times": times, "falls": falls, "voice": voice, "bgs": bgs, "arc_rgb": arc_rgb,
-         "glyphs": glyphs, "owner": owner, "angles": angles, "rrs": rrs, "short": end - start < 1.0,
-         "mid": dict(enumerate(centers)), "radii": radii}
-    lines[j] = d
-    return d
-
-
-def paint(win, p, now, w, h):
-    st = vistas.state(win, KEY)
-    rgb = tuple(win.rgb)
-    light = win.quality.light
-    G = _geo(win, w, h)
-    cx, cy, R = G["cx"], G["cy"], G["R"]
-    p.drawPixmap(0, 0, _background(st, win, w, h, G, rgb))
-    snap = win.snap
-    pos = win.position() if snap else 0.0
-    dur = snap["duration"] if snap else 0
-    rot = vinyl.rotation(pos, [now - b for b in win.beats], now - win.drop_t, light)
-    lb = _label(st, win, G, rgb)
-    p.setTransform(QTransform().translate(cx, cy).rotate(rot))
-    vistas.blit(p, lb, 0, 0)
-    p.resetTransform()
-    p.setOpacity(1.0)
-    bg = _bg_color(rgb)
-    if vistas.status(win, p, CREAM):
-        _draw_arm(p, st, win, G, rgb, pos, dur)
+def _sparks(p, st, G, pos, dur, ddt, light, M):
+    """Chispas que saltan de la aguja al caer (drop)."""
+    if not 0.12 <= ddt < 1.5 or "tip" not in st:
         return
-    idx = win.line_index(pos)
-    yb = 0.46 * h
-    cap_pm = _text(st, win, f"{snap['title']}  ·  {snap['artist']}".upper(), 0.019 * h, CREAM, False)
-    p.setOpacity(0.45)  # pie de etiqueta del disco, arriba a la izquierda
-    p.drawPixmap(QPointF(G["x0"] - 6, 0.08 * h), cap_pm)
-    x0, maxw = G["x0"], G["maxw"]
-    cap = CAP_LIGHT if light else CAP_HIGH
-    # --- letras en el surco: de la más nueva a la más vieja, con tope ---
-    rank, draws, flying = 0, [], []
-    for j in range(idx, max(-1, idx - 8), -1):
-        d = _line(st, win, j, h, R)
-        if not d["words"]:
+    tx, ty = st["tip"]
+    out = math.atan2(ty - G["cy"], tx - G["cx"])
+    R = G["R"]
+    for k in range(SPARKS_LIGHT if light else SPARKS_HIGH):
+        b = vinyl.burst(k, ddt)
+        if b is None:
             continue
-        for k in range(len(d["glyphs"]) - 1, -1, -1):
-            if rank >= cap:
-                break
-            i = d["owner"][k]
-            dt = pos - d["falls"][i]
-            if dt < 0:
-                continue
-            pr = vinyl.fall(dt, d["short"])
-            if d["glyphs"][k] == " ":
-                continue
-            arrive = vinyl.in_out_cubic((pr - 0.55) / 0.45)
-            a = ARC_ALPHA * vinyl.letter_alpha(rank, cap) * arrive
-            rank += 1
-            if a > 0.01:
-                draws.append((d["angles"][k] + rot, d["rrs"][k], d["glyphs"][k], d["arc_rgb"], a))
-        for i in range(len(d["words"]) if j == idx else 0):  # solo vuelan las de la línea que suena
-            dt = pos - d["falls"][i]
-            if 0 <= dt and vinyl.fall(dt, d["short"]) < 1:
-                flying.append((d, i, vinyl.fall(dt, d["short"])))
-    px_arc = ARC * h
-    for phi, rr, ch, crgb, a in draws:
-        pm, _ = _glyph(st, win, ch, px_arc, crgb)
-        if not light:
-            a = min(1.0, a * (0.75 + 0.6 * vinyl.glint(phi)))  # brilla al pasar por el reflejo
-        r = math.radians(phi)
-        s, c = math.sin(r), math.cos(r)
-        p.setTransform(QTransform(s, -c, c, s, cx + rr * c, cy + rr * s))
-        dpr = pm.devicePixelRatio()
-        pw, pph = pm.width() / dpr, pm.height() / dpr
-        p.setOpacity(a)
-        p.drawPixmap(QRectF(-pw / 2, -pph / 2, pw, pph), pm, QRectF(pm.rect()))
-    p.resetTransform()
-    if not light:
-        p.setOpacity(1.0)
-        vistas.blit(p, _sheen(st, win, G, rgb), cx, cy)
-    _draw_arm(p, st, win, G, rgb, pos, dur)
-    # --- columna de texto: línea completa arriba, palabra que suena recta y grande, siguiente abajo ---
+        off, dist, a, size = b
+        ang = out + off
+        vistas.blit(p, st["glow"], tx + dist * R * math.cos(ang), ty + dist * R * math.sin(ang),
+                    (3 + 6 * size) / 32, a)
+
+
+def _lyrics(p, st, win, pos, h, G, accent, veil_rgb, tones, dur, ddt, M, lift):
+    """Columna de letra: palabra grande, línea pequeña (cruce común de arc) y siguiente al 30 %; vuelos al surco."""
+    times_f, ends_f, js = _lines(st, win)
+    x0, maxw, R, cx, cy = G["x0"], G["maxw"], G["R"], G["cx"], G["cy"]
     big = BIG * h
-    cur = None
-    if idx >= 0:
-        d = _line(st, win, idx, h, R)
-        for i, t in enumerate(d["times"]):
-            if t <= pos < d["falls"][i]:
-                cur = i
-        voice = color.legible(color.mix(d["voice"], CREAM, 0.3), bg, 4.5)
-        if d["words"]:
-            sp = SMALL * h
-            pms = []
-            for i, wd in enumerate(d["words"]):
-                rgb_w = voice if i == cur else CREAM
-                pms.append(_text(st, win, wd, sp, rgb_w, False))
-            dpr = pms[0].devicePixelRatio()
-            widths = [pm.width() / dpr - 12 for pm in pms]
-            rows = kinetic.wrap(widths, 0.28 * sp, maxw)[-2:] if len(widths) else []
-            lh = 1.35 * sp
-            top = yb - 0.95 * big - lh * len(rows)
-            enter = vinyl.out_cubic((pos - win.lines[idx][0]) / 0.3)
-            for r_, row in enumerate(rows):
-                x = x0
-                for i in row:
-                    sung = d["falls"][i] <= pos
-                    al = 1.0 if i == cur else 0.42 if sung else 0.80
-                    p.setOpacity(al * enter)
-                    p.drawPixmap(QPointF(x - 6, top + r_ * lh + 8 * (1 - enter)), pms[i])
-                    x += widths[i] + 0.28 * sp
-        if cur is not None:
-            wd = d["words"][cur]
-            bigpx = big * (0.7 if d["bgs"][cur] else 1.0)
-            pm = _text(st, win, wd, bigpx, voice, True)
+    yb = 0.40 * h
+    yl = yb + 0.62 * big  # arriba de la línea pequeña
+    vistas.blit(p, st["veil"], x0 + 0.5 * maxw, yb + 0.5 * big, 1.0, 0.75 + 0.25 * lift)
+    snap = win.snap
+    cpx = max(14.0, 0.021 * h)
+    cap_pm = _text(st, win, f"{snap['title']}  ·  {snap['artist']}".upper(), cpx, CREAM, False)
+    if cap_pm is not None:  # pie de etiqueta, arriba a la izquierda
+        p.setOpacity(0.45)
+        p.drawPixmap(QPointF(x0 - _pad(cpx), 0.08 * h), cap_pm)
+    if not times_f:
+        return
+    oi, ni = arc.pair(times_f, ends_f, pos)
+    sf = arc.seek_fade(st, pos)
+    ao, an = 0.0, 0.0
+    if ni >= 0:
+        if oi >= 0:
+            ao, an = arc.crossfade(pos, ends_f[oi], times_f[ni])
+        else:
+            an = 1.0
+        if ni == len(times_f) - 1 and pos > ends_f[ni] + 1.0:  # última línea: se queda y se funde
+            an *= 1 - smooth((pos - ends_f[ni] - 1.0) / 1.8)
+    if sf < 1:
+        ao, an = 0.0, an * sf
+    L = {k: _line(st, win, k, h, R, dur, tones) for k in (oi, ni) if k >= 0}
+    lh_rows = 0.0
+    if oi >= 0:
+        d = L[oi]
+        _row(p, st, win, d, pos, x0, yl, ao, -0.25 * d["sp"] * (1 - ao), -1e9, accent)
+    if ni >= 0:
+        d = L[ni]
+        t_in = arc.cross_start(ends_f[oi], times_f[ni]) + 0.1 if oi >= 0 else times_f[ni] - 0.05
+        _row(p, st, win, d, pos, x0, yl, an, 0.0, t_in, accent)
+        lh_rows = d["rows"] * 1.12 * d["sp"]
+    # siguiente línea al 30 %: la de después de la nueva (o la primera, antes de empezar)
+    nk = ni + 1 if ni >= 0 else 0
+    if nk < len(times_f) and times_f[nk] - pos < 8:
+        dn = _line(st, win, nk, h, R, dur, tones)
+        text = " ".join(dn["words"])
+        npx = max(14.0, SMALL * h * 0.9)
+        pm = _text(st, win, text, npx, CREAM, True)
+        if pm is not None:
             dpr = pm.devicePixelRatio()
             pw, pph = pm.width() / dpr, pm.height() / dpr
             sc = min(1.0, (maxw + 12) / pw)
-            tw = pos - d["times"][cur]
-            e = vinyl.out_cubic(tw / (0.12 if d["short"] else 0.18))
-            rect = QRectF(x0 - 6, yb - pph * sc / 2 + 0.012 * h * (1 - e), pw * sc, pph * sc)
-            if win.bloom_k:
-                win.finish.draw_bloom(p, pm, rect, d["voice"], e * win.bloom_k)
-            p.setOpacity(e)
-            p.drawPixmap(rect, pm, QRectF(pm.rect()))
-            span = max(0.05, d["falls"][cur] - d["times"][cur])  # la aguja de la palabra: una raya que avanza
-            prog = max(0.0, min(1.0, tw / span))
-            uw = (pw * sc - 12) * prog
-            y = rect.bottom() - 0.1 * big
-            p.setOpacity(0.25 * e)
-            p.fillRect(QRectF(x0, y, pw * sc - 12, 1.5), QColor(*CREAM))
-            p.setOpacity(0.9 * e)
-            p.fillRect(QRectF(x0, y, uw, 1.5), QColor(*voice))
-    nxt = idx + 1
-    while nxt < len(win.lines) and not lyrics.words(win.lines[nxt][1]):
-        nxt += 1
-    if nxt < len(win.lines) and win.lines[nxt][0] - pos < 8:
-        text = " ".join(lyrics.words(win.lines[nxt][1]))
-        pm = _text(st, win, text, SMALL * h, CREAM, True)
-        dpr = pm.devicePixelRatio()
-        pw, pph = pm.width() / dpr, pm.height() / dpr
-        sc = min(1.0, (maxw + 12) / pw)
-        p.setOpacity(0.38 if idx >= 0 else 0.7)
-        p.drawPixmap(QRectF(x0 - 6, yb + 0.85 * big, pw * sc, pph * sc), pm, QRectF(pm.rect()))
-    # --- palabras en vuelo: de la columna al surco de las 9 en punto, tumbándose al arco ---
-    for d, i, t in flying:
-        wd = d["words"][i]
+            yn = yl + max(lh_rows, 1.12 * SMALL * h) + 0.45 * SMALL * h
+            p.setOpacity(0.30 * an if ni >= 0 else 0.6)  # antes de la primera línea, más visible
+            p.drawPixmap(QRectF(x0 - _pad(npx), yn - _pad(npx) * sc, pw * sc, pph * sc), pm,
+                         QRectF(pm.rect()))
+    # --- palabra grande: la que suena (de la nueva o, hasta que empiece, la última de la vieja) ---
+    cur = None
+    for k in (ni, oi):
+        if k < 0 or cur is not None:
+            continue
+        d = L[k]
+        for i, t in enumerate(d["times"]):
+            if t <= pos < d["falls"][i]:
+                cur = (d, i)
+    if cur is not None:
+        d, i = cur
         bigpx = big * (0.7 if d["bgs"][i] else 1.0)
-        voice = color.legible(color.mix(d["voice"], CREAM, 0.3), bg, 4.5)
-        pm = _text(st, win, wd, bigpx, voice, True)
+        voice = color.legible(d["voice"], veil_rgb, 4.5)
+        pm = _text(st, win, d["words"][i], bigpx, voice, True, force=True)
         dpr = pm.devicePixelRatio()
         pw, pph = pm.width() / dpr, pm.height() / dpr
-        sc0 = min(1.0, (maxw + 12) / pw)
-        phi = d["mid"].get(i, 180.0) + rot
-        rr = d["radii"][i]
-        ex, ey = cx + rr * math.cos(math.radians(phi)), cy + rr * math.sin(math.radians(phi))
-        sx, sy = x0 - 6 + pw * sc0 / 2, yb
-        ax = vinyl.out_cubic(t)  # sale rápido: deja libre la casilla de la palabra nueva
-        x = sx + (ex - sx) * ax
-        y = sy + (ey - sy) * t * t + 0.025 * h * math.sin(math.pi * t)  # se hunde un poco al caer al surco
-        target = (phi - 90.0 + 180.0) % 360.0 - 180.0
-        ang = target * vinyl.in_out_cubic(t) ** 2
-        s = sc0 + (0.42 * sc0 - sc0) * vinyl.in_out_cubic(t)
-        p.setTransform(QTransform().translate(x, y).rotate(ang).scale(s, s))
-        p.setOpacity(1.0 - vinyl.in_out_cubic((t - 0.3) / 0.7))
-        p.drawPixmap(QRectF(-pw / 2, -pph / 2, pw, pph), pm, QRectF(pm.rect()))
+        sc0 = min(1.0, (maxw + 2 * _pad(bigpx)) / pw)
+        dxe, s, a = vinyl.big_word(pos - d["times"][i], pos - d["falls"][i], d["short"])
+        s *= sc0
+        sx = vinyl.tape(ddt)
+        rect = QRectF(x0 - _pad(bigpx) * s + dxe * bigpx, yb - pph * s / 2, pw * s * sx, pph * s)
+        if win.bloom_k:
+            win.finish.draw_bloom(p, pm, rect, d["voice"], a * win.bloom_k)
+        p.setOpacity(a * sf)
+        p.drawPixmap(rect, pm, QRectF(pm.rect()))
+        nx = i + 1  # la siguiente palabra grande, ya horneada cuando le toque
+        if nx < len(d["words"]):
+            _text(st, win, d["words"][nx], big * (0.7 if d["bgs"][nx] else 1.0), voice, True)
+    if ni + 1 < len(times_f) and times_f[ni + 1] - pos < 1.0:
+        dn = _line(st, win, ni + 1, h, R, dur, tones)
+        _prebake(st, win, dn, color.legible(dn["voice"], veil_rgb, 4.5))
+    # --- palabras en vuelo: de la columna al surco de las 9 en punto, en arco, tumbándose al surco ---
+    rot = vinyl.rotation(pos, dur, ddt)
+    for k in (oi, ni):
+        if k < 0:
+            continue
+        d = L[k]
+        gone = 1.0  # cambio de línea: lo que aún vuela de una línea anterior se apaga en 150 ms
+        if k + 1 < len(times_f) and pos >= times_f[k + 1]:
+            gone = 1 - smooth((pos - times_f[k + 1]) / 0.15)
+        if gone <= 0.004:
+            continue
+        for i, wd in enumerate(d["words"]):
+            dt = pos - d["falls"][i]
+            if dt < 0:
+                continue
+            t = vinyl.fall(dt, d["short"])
+            if t >= 1:
+                continue
+            bigpx = big * (0.7 if d["bgs"][i] else 1.0)
+            voice = color.legible(d["voice"], veil_rgb, 4.5)
+            pm = _text(st, win, wd, bigpx, voice, True)
+            if pm is None:
+                continue
+            dpr = pm.devicePixelRatio()
+            pw, pph = pm.width() / dpr, pm.height() / dpr
+            sc0 = min(1.0, (maxw + 2 * _pad(bigpx)) / pw) * 0.97
+            phi = d["mid"][i] + rot
+            rr = d["radii"][i]
+            end = M.map(QPointF(cx + rr * math.cos(math.radians(phi)), cy + rr * math.sin(math.radians(phi))))
+            sx, sy = x0 - _pad(bigpx) * sc0 - 0.05 * bigpx + pw * sc0 / 2, yb
+            ax = 1 - (1 - t) ** 3  # sale rápido: deja libre la casilla de la palabra nueva
+            x = sx + (end.x() - sx) * ax
+            y = sy + (end.y() - sy) * t - 0.07 * h * math.sin(math.pi * t)  # arco: sube y cae al surco
+            target = (phi - 90.0 + 180.0) % 360.0 - 180.0
+            ang = target * smooth(t) ** 2
+            s = sc0 + (0.42 * sc0 - sc0) * smooth(t)
+            p.setTransform(QTransform().translate(x, y).rotate(ang).scale(s, s))
+            p.setOpacity(sf * gone * (1.0 - smooth(t / 0.45)))  # un lanzamiento corto: no se queda flotando
+            p.drawPixmap(QRectF(-pw / 2, -pph / 2, pw, pph), pm, QRectF(pm.rect()))
     p.resetTransform()
-    p.setOpacity(1.0)
+

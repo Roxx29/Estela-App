@@ -9,15 +9,20 @@ import math
 # (lógica sin Qt en <estilo>.py y pintura en <estilo>_view.py, registrada en vistas.py)
 STYLES = ("constellation", "kinetic", "ribbon", "nyc", "neon", "terminal", "ink", "vinyl", "aurora", "poster", "dust",
           "tide", "glass", "chalk", "origami", "lava",
-          "cubes", "fireworks", "marquee", "arcade", "comic", "hologram", "flap", "garden", "storm", "stitch")
+          "cubes", "fireworks", "marquee", "arcade", "comic", "hologram", "flap", "garden", "storm", "stitch",
+          "eclipse", "lantern", "laser", "ransom", "frost", "noir", "prism", "blueprint", "tunnel", "chrome")
 STYLE_NAMES = {"constellation": "Constelación", "kinetic": "Latido", "ribbon": "Cinta", "nyc": "Nueva York",
                "neon": "Neón", "terminal": "Terminal", "ink": "Tinta", "vinyl": "Vinilo", "aurora": "Aurora",
                "poster": "Cartel", "dust": "Polvo", "tide": "Marea", "glass": "Vitral", "chalk": "Pizarra",
                "origami": "Origami", "lava": "Lava", "cubes": "Cubos", "fireworks": "Fuegos",
                "marquee": "Marquesina", "arcade": "Arcade", "comic": "Cómic", "hologram": "Holograma", "flap": "Tablero",
-               "garden": "Jardín", "storm": "Tormenta", "stitch": "Bordado"}
+               "garden": "Jardín", "storm": "Tormenta", "stitch": "Bordado",
+               "eclipse": "Eclipse", "lantern": "Farolillos", "laser": "Láser", "ransom": "Recortes",
+               "frost": "Escarcha", "noir": "Cine negro", "prism": "Prisma", "blueprint": "Plano", "tunnel": "Túnel",
+               "chrome": "Cromo"}
 PAPER = {"ribbon", "ink"}  # fondo claro: acabado, dock y avisos en modo papel
-FLAT = PAPER | {"poster", "chalk", "origami", "arcade", "comic", "marquee", "flap", "stitch"}  # sin resplandor de luz (papel o color plano)
+FLAT = PAPER | {"poster", "chalk", "origami", "arcade", "comic", "marquee", "flap", "stitch",
+                 "ransom", "blueprint", "noir"}  # sin resplandor de luz (papel o color plano)
 # dos efectos por ambiente; cada línea elige uno con su semilla
 EFFECTS = {"calm": ("rise", "sweep"), "normal": ("pop", "wave"), "intense": ("zoom", "fall")}
 LINE_IN = 0.25  # entrada de la línea
@@ -33,7 +38,17 @@ SETTINGS = ("auto",) + PUBLISHED + ("loco",)
 SETTING_NAMES = {"auto": "Automático (según el género)", **STYLE_NAMES, "loco": "Loco (cambia con la música)"}
 # géneros de iTunes (tienda de EE. UU., en inglés) → estilo; gana el primero que coincide: lo más concreto
 # primero ("k-pop" antes que "pop", "synth" antes que "pop", "indie pop" antes que "indie")
-GENRES = (("nyc", ("hip-hop", "rap")),
+GENRES = (("tunnel", ("hardstyle", "eurodance", "psytrance")),  # antes que "dance" y "trance"
+          ("laser", ("rave", "big room", "electro house")),  # antes que "house"
+          ("prism", ("synthwave", "nu-disco")),  # antes que "synth" y "disco"
+          ("chrome", ("y2k", "electroclash")),
+          ("eclipse", ("darkwave", "gothic")),
+          ("lantern", ("mandopop", "cantopop", "c-pop")),  # antes que "pop"
+          ("ransom", ("garage", "post-punk", "noise")),  # antes que "punk"
+          ("frost", ("shoegaze", "nordic", "winter")),
+          ("noir", ("trip-hop", "lounge", "torch")),
+          ("blueprint", ("math rock", "post-rock", "instrumental")),  # antes que "rock"
+          ("nyc", ("hip-hop", "rap")),
           ("arcade", ("video game", "chiptune", "hyperpop")),  # antes que "pop" y que las bandas sonoras
           ("hologram", ("trance", "future", "vaporwave", "chillwave")),  # "chillwave" antes que "chill"
           ("comic", ("punk", "ska", "novelty")),

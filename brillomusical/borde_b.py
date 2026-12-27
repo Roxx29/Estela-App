@@ -2,15 +2,69 @@
 import math
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
+from PySide6.QtGui import (QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
+                           QRadialGradient)
 
-from . import borde, effects
+from . import borde, cubes, dust, fireworks, glass, lava, origami, tide
+from .effects import clamp, out_cubic, smooth
 
 TAU = 2 * math.pi
 BLACK = QColor(0, 0, 0)
+GOLD, GOLD_HI = QColor(255, 196, 92), QColor(255, 236, 178)  # oro limpio (sin oliva)
 
 
 # ---------- ayudas comunes ----------
+
+def _side(c, s):
+    """(inicio, largo) del lado de la pantalla donde cae s."""
+    s, w, h = s % c.P, c.w, c.h
+    if s < w:
+        return 0.0, w
+    if s < w + h:
+        return float(w), h
+    if s < 2 * w + h:
+        return float(w + h), w
+    return float(2 * w + h), h
+
+
+def _xy(c, s):
+    """(x, y) de pantalla del punto s del filo."""
+    s, w, h = s % c.P, c.w, c.h
+    if s < w:
+        return s, 0.0
+    if s < w + h:
+        return float(w), s - w
+    if s < 2 * w + h:
+        return w - (s - w - h), float(h)
+    return 0.0, h - (s - 2 * w - h)
+
+
+def _ray(c, deg):
+    """s del filo donde llega un rayo desde el centro de la pantalla, deg grados desde la vertical hacia abajo."""
+    w, h = c.w, c.h
+    dx, dy = math.sin(math.radians(deg)), math.cos(math.radians(deg))
+    k = min(w / 2 / abs(dx) if dx else 1e9, h / 2 / abs(dy) if dy else 1e9)
+    x, y = w / 2 + dx * k, h / 2 + dy * k
+    if y >= h - 0.5:
+        return w + h + (w - x)
+    if y <= 0.5:
+        return x
+    return w + y if x >= w - 0.5 else 2 * w + h + (h - y)
+
+
+def _sides(c):
+    """(inicio, largo) de los 4 lados: arriba, derecha, abajo, izquierda."""
+    return (0.0, c.w), (c.w, c.h), (c.w + c.h, c.w), (2 * c.w + c.h, c.h)
+
+
+def _touches(c, a, b, m=60):
+    """¿El tramo pintado toca [a, b] del contorno (± m)?"""
+    return c.s1 + m > a and c.s0 - m < b
+
+
+def _live(c):
+    """Luz general: el final (lift bajo) se apaga; de estrofa en adelante, entera."""
+    return clamp(0.4 + 1.5 * c.lift, 0.4, 1.0)
 
 def _pen(col, width):
     return QPen(col, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
@@ -22,14 +76,6 @@ def _black(alpha):
 
 def _ease(t):
     return 1 - (1 - max(0.0, min(1.0, t))) ** 3
-
-
-def _drop(c, s, rise=0.1, fall=0.7):
-    """0..1 en s: dos frentes salen de arriba-centro y se juntan abajo en 1,2 s."""
-    if c.drop_age > 2.2:
-        return 0.0
-    r = abs(borde.dist(s, c.w / 2, c.P))
-    return effects.env(c.drop_age - 1.2 * r / (c.P / 2), rise, fall)
 
 
 def _drift(c, spacing, speed, margin=None, extra=0.0):
@@ -114,15 +160,45 @@ def _pixmap(c, w, h, paint):
 
 # ---------- cartel: bloques suizos, filetes y círculos ----------
 
+POSTER_SLANT = math.tan(math.radians(30))  # el mismo ángulo que los bloques del drop de la escena
+
+
+def _poster_sweep(p, c):
+    """Drop: barrido diagonal a 30° de bloques planos por cada lado; entra 0,12-0,40 s y sale 1,40-1,70 s."""
+    dt = c.drop_age
+    head, tail = _ease((dt - 0.12) / 0.28), _ease((dt - 1.40) / 0.30)
+    if head <= tail:
+        return
+    fill = (c.color(0, 0.9), _black(0.85), c.color(1, 0.9), c.color(2, 0.9))
+    cell = 84
+    p.setPen(Qt.NoPen)
+    _aa(p, c, True)
+    for i, x in c.items(cell, 60):
+        start, length = _side(c, x)
+        u = ((x % c.P) - start) / length
+        a, b = min(1.0, (head - u) * length / cell), min(1.0, (u - tail) * length / cell)
+        if a <= 0 or b <= 0:
+            continue
+        x0, x1 = x + cell * (1 - b), x + cell * a
+        depth = 22 + 12 * borde.noise(i, 5)
+        off = depth * POSTER_SLANT
+        p.setBrush(fill[i % 4])
+        _poly(p, ((x0, 0), (x1 + 1, 0), (x1 + 1 - off, depth), (x0 - off, depth)))
+    p.setBrush(Qt.NoBrush)
+
+
 def _poster(p, c):
     step = 0.0
     if c.ev.lines:  # cada verso, un paso de 60 px
         t, n = c.ev.lines[-1]
         step = 60 * (n - 1 + _ease((c.now - t) / 0.3))
     beat_n = c.ev.beats[-1][1] if c.ev.beats else 0
-    fill = [c.color(0, 0.85), c.color(1, 0.85), _black(0.8)]
+    live = _live(c)
+    fill = [c.color(0, 0.85 * live), c.color(1, 0.85 * live), _black(0.8 * live)]
     _aa(p, c, False)
-    p.fillRect(QRectF(c.s0 - 2, 16, c.s1 - c.s0 + 4, 2), _black(0.7))  # filete negro continuo
+    if c.chorus > 0.01:  # estribillo: marco plano de 6 px del color secundario
+        p.fillRect(QRectF(c.s0 - 2, 0, c.s1 - c.s0 + 4, 6), c.color(1, c.chorus * (0.55 + 0.25 * c.lift)))
+    p.fillRect(QRectF(c.s0 - 2, 16, c.s1 - c.s0 + 4, 2), _black(0.7 * live))  # filete negro continuo
     for i, x in _drift(c, 190 if c.light else 124, 14, 140, step):
         length = 46 + 92 * borde.noise(i)
         h = 9 + (4 * c.beat if i % 4 == beat_n % 4 else 0)
@@ -138,12 +214,8 @@ def _poster(p, c):
         elif kind == 3:  # tres filetes verticales
             for k in range(3):
                 p.fillRect(QRectF(x + 8 + 7 * k, 19, 3, 11), _black(0.65))
-    if c.drop_age < 2.2:  # segunda franja, en sentido contrario
-        for i, x in _drift(c, 92, -90, 140):
-            k = _drop(c, x, 0.12, 0.8)
-            if k > 0.02:
-                p.fillRect(QRectF(x, 24, 58 * k, 8 + 10 * k), c.color(i, 0.9 if i % 2 else 0.4))
-                p.fillRect(QRectF(x, 36 + 10 * k, 58 * k, 3), _black(0.7 * k))
+    if c.drop_age < 1.7:
+        _poster_sweep(p, c)
     _aa(p, c, True)
     for n, age, x in _words(c, 0.8, 180):
         x += 150 * _ease(age / 0.45) - 150
@@ -160,24 +232,72 @@ def _poster(p, c):
 
 # ---------- polvo: motas alargadas en una corriente de viento ----------
 
+def _dust_front(c):
+    """Drop: (frente 0..1 desde el centro de cada lado hasta sus esquinas, opacidad) o None. 1,2 s desde el impacto."""
+    dt = c.drop_age - 0.12
+    if not 0 <= dt < dust.DROP - 0.12:
+        return None
+    return out_cubic(dt / 1.2), 1 - smooth((dt - 0.95) / 0.5)
+
+
+def _dust_rings(p, c, front, alpha):
+    """Dos anillos por lado que salen de su centro y se abren hacia las esquinas."""
+    for start, length in _sides(c):
+        if not _touches(c, start, start + length, 120):
+            continue
+        for side in (-1, 1):
+            for lag, col in ((0.0, 2), (0.09, 0)):
+                f = max(0.0, front - lag)
+                x = c.visible(start + length / 2 + side * f * length / 2, 90)
+                if x is None or f <= 0:
+                    continue
+                rx, ry = 18 + 40 * f, 20 + 16 * f
+                a = alpha * (1 - 0.5 * f)
+                if not c.light and not lag:  # sombra solo en el anillo de fuera (fondos claros)
+                    p.setPen(_pen(c.color(col, 0.6 * a, black=0.5), 4.5))
+                    p.drawEllipse(QPointF(x, 0), rx, ry)
+                p.setPen(_pen(c.color(col, a, white=0.45), 2.4))
+                p.drawEllipse(QPointF(x, 0), rx, ry)
+
+
 def _dust(p, c):
     lines = {}
     gust = _sweep(c, 700, 260)
     sep = 1 + 0.55 * c.beat
     spacing = 28 if c.light else 18
+    ring = _dust_front(c)
+    live = _live(c)
     for lane, speed in enumerate((16, 34, 58)):
         for i, x in _drift(c, spacing * 3, speed, 70):
             a, b = borde.noise(i, lane), borde.noise(i, lane + 3)
-            k = _drop(c, x) + gust(x)
+            k = gust(x)
+            if ring:  # las motas se estiran al paso del anillo
+                start, length = _side(c, x)
+                r = abs(2 * ((x % c.P) - start) / length - 1)
+                k += ring[1] * max(0.0, 1 - abs(r - ring[0]) / 0.12)
             d = (2 + 26 * a * a + 3 * math.sin(c.now * (0.6 + b) + i)) * sep + 16 * k * b
             length = 1 + lane * 2.5 + 34 * k
             width = 2 + int(b * b * 4.2) + (1 if c.beat > 0.4 else 0)
             lines.setdefault(((i + lane) % 3, width < 4), []).append(QRectF(x, d, length + width, width))
     p.setPen(Qt.NoPen)
     for (col, thin), rects in lines.items():
-        p.setBrush(c.color(col, 0.8 if thin else 0.6, black=0.12))
+        p.setBrush(c.color(col, (0.8 if thin else 0.6) * live, black=0.12))
         p.drawRects(rects)
+    if c.chorus > 0.02:  # estribillo: polvo dorado que centellea por todo el perímetro
+        gold = ([], [])
+        for i, x in _drift(c, 30 if c.light else 17, -22, 40):
+            if borde.noise(i, 21) > c.chorus:
+                continue
+            tw = 0.5 + 0.5 * math.sin(c.now * (2 + 3 * borde.noise(i, 22)) + 7 * i)
+            size = 1.5 + 2.2 * tw
+            d = 3 + 32 * borde.noise(i, 23) + 4 * math.sin(c.now * 0.7 + i)
+            gold[tw > 0.7].append(QRectF(x, d, size, size))
+        for col, rects in zip((GOLD, GOLD_HI), gold):
+            p.setBrush(col)
+            p.drawRects(rects)
     p.setBrush(Qt.NoBrush)
+    if ring:
+        _dust_rings(p, c, *ring)
     for n, age, x in _words(c, 0.9, 200):  # cúmulo que se junta y se deshace
         x += 130 * _ease(age / 0.9)
         spread = 4 + 44 * abs(age - 0.22) ** 0.7
@@ -213,20 +333,62 @@ def _wave_tile(c, w, base, amp, col, alpha):
     return _pixmap(c, w, base + amp + 5, go)
 
 
+PRUSSIAN, FOAM = QColor(24, 62, 128, 150), QColor(232, 244, 255, 235)
+
+
+def _tide_crest(c):
+    """Drop (tide.drop): función s -> 0..1 de la ola que cruza el borde de izquierda a derecha, y la retirada."""
+    retreat, xf, height, wob = tide.drop(c.drop_age)
+    if xf is None or height < 0.01:
+        return None, retreat, wob
+    X, w, h = xf * c.w, c.w, c.h
+
+    def crest(s):
+        x, y = _xy(c, s)
+        k = max(0.0, 1 - abs(x - X) / 300)
+        if x in (0.0, w):  # en los lados el agua sube desde abajo
+            k *= 0.35 + 0.65 * y / h
+        return height * k
+    return crest, retreat, wob
+
+
+def _tide_glints(p, c):
+    """Estribillo: brillo de agua en el borde de abajo (destellos que se encienden y se apagan)."""
+    a, b = c.w + c.h, 2 * c.w + c.h
+    if not _touches(c, a, b, 20):
+        return
+    p.fillRect(QRectF(max(c.s0, a), 0, min(c.s1, b) - max(c.s0, a), 3), c.color(0, 0.5 * c.chorus, white=0.6))
+    segs = ([], [])
+    for i, x in c.items(34 if c.light else 17, 10):
+        if not a <= x % c.P <= b:
+            continue
+        tw = math.sin(c.now * (2.2 + 1.6 * borde.noise(i, 3)) + 6 * borde.noise(i, 4))
+        if tw > 0.15:
+            d, length = 5 + 26 * borde.noise(i, 5), 4 + 14 * tw
+            segs[tw > 0.7].append(QLineF(x - length / 2, d, x + length / 2, d))
+    for (width, alpha), seg in zip(((2.0, 0.55), (2.6, 0.95)), segs):
+        p.setPen(QPen(c.color(1, alpha * c.chorus, white=0.75), width, Qt.SolidLine, Qt.FlatCap))
+        p.drawLines(seg)
+
+
 def _tide(p, c):
     P = c.P
     high = _sweep(c, 520, 170)
-    surging = c.drop_age < 2.2
-    amp = round(4.5 + 2 * c.energy + 5 * c.beat)
+    crest, retreat, wob = _tide_crest(c)
+    amp = round(4.5 + 2 * c.energy + 5 * c.beat + 3 * wob)
+    p.setOpacity(_live(c) * (1 - 0.55 * retreat))  # en la recogida el agua se retira
     for base, period, speed, col, alpha in ((20, 260, -42, 1, 0.38), (11, 180, 55, 0, 0.62)):
         w = P / max(1, round(P / period))
         tile = _cached(c, ("wave", c.light, base, amp), lambda: _wave_tile(c, w, base, amp, col, alpha))
         for _, x in _tiles(c, w, speed):
             p.drawPixmap(QPointF(x, 0), tile)
-    if surging or c.line:  # la marea sube (momento fuerte) o pasa una ola alta (verso), solo donde toca
+    p.setOpacity(1.0)
+    if c.chorus > 0.02:
+        _tide_glints(p, c)
+    if crest or c.line:  # la ola del drop cruza o pasa una ola alta (verso), solo donde toca
         runs, run = [], []
         for x in _grid(c, 20, 30):
-            m = (30 * _drop(c, x, 0.15, 0.8) if surging else 0.0) + 20 * high(x)
+            m = (34 * crest(x) if crest else 0.0) + 20 * high(x)
             if m > 0.5:
                 run.append(QPointF(x, 10 * min(1.0, m / 8) + m + 3 * math.sin(x / 23 - c.now * 7) * min(1.0, m / 10)))
             elif run:
@@ -235,18 +397,18 @@ def _tide(p, c):
         for pts in runs + [run]:
             if len(pts) > 1:
                 p.setPen(Qt.NoPen)
-                p.setBrush(c.color(2, 0.35))
+                p.setBrush(PRUSSIAN)  # azul de Prusia de la ola de la escena: sin oliva con carátulas amarillas
                 _aa(p, c, False)
                 p.drawPolygon(QPolygonF([QPointF(pts[0].x(), -2)] + pts + [QPointF(pts[-1].x(), -2)]))
                 _aa(p, c, True)
                 p.setBrush(Qt.NoBrush)
-                p.setPen(_pen(c.color(2, 0.9, white=0.45), 2.6))
+                p.setPen(_pen(FOAM, 2.6))
                 _strip(p, pts)
-    if surging:  # espuma
-        p.setPen(_pen(c.color(2, 0.8, black=0.35), 1.2))
-        p.setBrush(c.color(2, 0.9, white=0.55))
-        for i, x in c.items(80):
-            m = _drop(c, x, 0.15, 0.8)
+    if crest:  # espuma en la cresta
+        p.setPen(_pen(QColor(16, 40, 86, 200), 1.2))
+        p.setBrush(FOAM)
+        for i, x in c.items(60):
+            m = crest(x)
             if m > 0.15:
                 r = (2 + 4 * m * borde.noise(i, 1)) * min(1.0, (m - 0.15) * 4)
                 p.drawEllipse(QPointF(x, 15 + 20 * m + 8 * borde.noise(i, 2)), r, r)
@@ -268,8 +430,8 @@ def _tide(p, c):
 GLASS_H = 34
 
 
-def _glass_tile(c, w):
-    """(tesela de color, tesela blanca con la misma forma para aclarar en el golpe)."""
+def _glass_tile(c, w, shift=0):
+    """(tesela de color, tesela blanca con la misma forma para aclarar en el golpe). shift rota los colores."""
     n = 6
     dx = w / n
 
@@ -297,23 +459,11 @@ def _glass_tile(c, w):
             for j, poly in enumerate(polys):
                 k = j % period  # la última columna repite la primera: tesela sin costura
                 q.setBrush(QColor(255, 255, 255) if white
-                           else c.color(k, 0.62, white=(0.0, 0.25, 0.1)[k % 7 % 3], black=0.25 * (k % 5 == 4)))
+                           else c.color(k + shift, 0.62, white=(0.0, 0.25, 0.1)[k % 7 % 3], black=0.25 * (k % 5 == 4)))
                 q.drawPolygon(poly)
         return go
 
     return _pixmap(c, w, GLASS_H, paint(False)), _pixmap(c, w, GLASS_H, paint(True))
-
-
-def _beam(c, col):
-    def go(q):
-        g = QLinearGradient(0, 0, 0, 30)
-        g.setColorAt(0, c.color(col, 0.7, white=0.3))
-        g.setColorAt(1, c.color(col, 0.0))
-        q.setPen(Qt.NoPen)
-        q.setBrush(g)
-        q.drawPolygon(QPolygonF([QPointF(22, 0), QPointF(42, 0), QPointF(64, 30), QPointF(0, 30)]))
-
-    return _pixmap(c, 64, 30, go)
 
 
 def _rose(c, col):
@@ -332,12 +482,62 @@ def _rose(c, col):
     return _pixmap(c, 56, 56, go)
 
 
+GLASS_SPOTS = [tuple(round(v * 0.8 + 255 * 0.2) for v in rgb)  # colores de catedral, aclarados como en la escena
+               for rgb in (glass.COBALT, glass.RUBY, glass.AMBER, glass.VERDIGRIS)]
+
+
+def _pool(c, rgb):
+    """Mancha de luz de color (64×32, horneada): el reflejo de un haz del rosetón en el borde."""
+    def go(q):
+        g = QRadialGradient(QPointF(32, 0), 32)
+        g.setColorAt(0, QColor(255, 255, 255, 230))
+        g.setColorAt(0.3, QColor(*rgb, 210))
+        g.setColorAt(1, QColor(*rgb, 0))
+        q.setPen(Qt.NoPen)
+        q.setBrush(g)
+        q.drawRect(QRectF(0, 0, 64, 32))
+    return _pixmap(c, 64, 32, go)
+
+
+def _glass_spots(p, c):
+    """Drop: las 8 manchas del rosetón (glass.spot) caen al borde y lo recorren siguiendo su giro."""
+    for k in range(glass.SPOTS):
+        s = glass.spot(c.drop_age, k, 45)
+        if s is None:
+            continue
+        a, t, al = s
+        x = c.visible(_ray(c, 1.8 * a), 90)
+        if x is None or al < 0.02:
+            continue
+        rgb = GLASS_SPOTS[k % 4]
+        r = 64 + 40 * t
+        p.setOpacity(al)
+        p.drawPixmap(QRectF(x - r, 0, 2 * r, 0.8 * r), _cached(c, ("pool", rgb), lambda: _pool(c, rgb)),
+                     QRectF(0, 0, 64 * c.dpr, 32 * c.dpr))
+    p.setOpacity(1.0)
+
+
 def _glass(p, c):
     step = c.P / max(1, round(c.P / 240))
     tile, white = _cached(c, ("glass", c.light), lambda: _glass_tile(c, step))
     tiles = [s for _, s in _tiles(c, step)]
+    p.setOpacity(_live(c))
     for s in tiles:
         p.drawPixmap(QPointF(s, 0), tile)
+    for shift in (1, 2):  # las teselas del estribillo se hornean antes, una por fotograma
+        if ("glass", c.light, shift) not in c.cache:
+            _cached(c, ("glass", c.light, shift), lambda: _glass_tile(c, step, shift))
+            break
+    if c.chorus > 0.02:  # estribillo: los colores de los vidrios van pasando de uno a otro
+        ph = c.now / 1.6
+        a, frac = int(ph) % 3, smooth(ph - int(ph))
+        for shift, alpha in ((a, c.chorus), ((a + 1) % 3, c.chorus * frac)):
+            if alpha > 0.02:
+                pm = _cached(c, ("glass", c.light, shift), lambda: _glass_tile(c, step, shift))[0]
+                p.setOpacity(alpha * _live(c))
+                for s in tiles:
+                    p.drawPixmap(QPointF(s, 0), pm)
+    p.setOpacity(1.0)
     if c.beat:
         p.setOpacity(0.16 * c.beat)
         for s in tiles:
@@ -358,14 +558,8 @@ def _glass(p, c):
             p.setBrush(QColor(255, 255, 255, round(110 * c.line)))
             p.drawPolygon(QPolygonF([QPointF(x, 0), QPointF(x + 90, 0), QPointF(x + 60, 32), QPointF(x - 30, 32)]))
     p.setBrush(Qt.NoBrush)
-    if c.drop_age < 2.2:  # haces de colores
-        for i, x in c.items(96 if c.light else 56):
-            k = _drop(c, x, 0.12, 0.8)
-            if k > 0.02:
-                p.setOpacity(k)
-                p.drawPixmap(QRectF(x - 32, 24, 64, 14 + 18 * k), _cached(c, ("beam", i % 3), lambda: _beam(c, i % 3)),
-                             QRectF(0, 0, 64 * c.dpr, 30 * c.dpr))
-        p.setOpacity(1.0)
+    if c.drop_age < glass.DROP:
+        _glass_spots(p, c)
     for n, age, x in _words(c, 0.9, 60):  # rosetón
         r = 28 * (0.5 + 0.5 * _ease(age / 0.2))
         p.save()
@@ -396,6 +590,70 @@ def _chalk_tile(c, w, col, boil, thick):
     return _pixmap(c, w, 26, go)
 
 
+CHALK_TRAIL = 560  # px de garabatos que deja el borrón detrás
+
+
+def _chalk_smudge(c):
+    """Drop: (cabeza del borrón en s, opacidad) mientras recorre el perímetro de 0,3 a 1,5 s; None fuera."""
+    u = (c.drop_age - 0.3) / 1.2
+    if not 0 <= u < 1.15:
+        return None
+    return c.w / 2 + c.P * smooth(min(1.0, u)), 1 - smooth((u - 0.9) / 0.25)
+
+
+def _chalk_dust(p, c):
+    """Estribillo: nube de polvo de tiza que flota por el borde."""
+    p.fillRect(QRectF(c.s0 - 2, 0, c.s1 - c.s0 + 4, 24), QColor(255, 255, 255, round(18 * c.chorus)))  # la pizarra se empolva
+    motes = ([], [], [])
+    for i, x in _drift(c, 22 if c.light else 11, 12, 30):
+        if borde.noise(i, 31) > c.chorus:
+            continue
+        d = 3 + 34 * borde.noise(i, 32) ** 1.4 + 3 * math.sin(c.now * (0.5 + borde.noise(i, 33)) + i)
+        size = 1.5 + 2.5 * borde.noise(i, 34)
+        motes[i % 3].append(QRectF(x + 6 * math.sin(c.now * 0.4 + i), d, size, size))
+    p.setPen(Qt.NoPen)
+    for col, rects in enumerate(motes):
+        p.setBrush(c.color(col, 0.7, white=0.6))
+        p.drawRects(rects)
+    p.setBrush(Qt.NoBrush)
+
+
+def _chalk_scribble(p, c, head, alpha):
+    """Borrón que recorre el contorno: estela de tiza frotada y garabatos en bucle que deja detrás."""
+    loops, run = [], []
+    for x in _grid(c, 12 if c.light else 9, 30):
+        back = borde.dist(head, x, c.P)
+        k = alpha * (1 - back / CHALK_TRAIL) if 0 <= back < CHALK_TRAIL else 0.0
+        if k > 0.05:
+            a = TAU * x / 48
+            run.append(QPointF(x + 16 * math.sin(a), 30 + 14 * k * math.cos(a)))
+        elif run:
+            loops.append(run)
+            run = []
+    segs = [QLineF(a, b) for pts in loops + [run] for a, b in zip(pts, pts[1:])]
+    if segs:
+        p.translate(0, 2.2)
+        p.setPen(_pen(_black(0.6), 1))  # sombra fina desplazada: casi gratis
+        p.drawLines(segs)
+        p.translate(0, -2.2)
+        p.setPen(QPen(c.color(1, 0.95 * alpha, white=0.3), 2.8, Qt.SolidLine, Qt.FlatCap))
+        p.drawLines(segs)
+    x = c.visible(head, 260)
+    if x is None:
+        return
+    g = QLinearGradient(x - 240, 0, x + 10, 0)  # tiza frotada: un velo que se espesa hacia la cabeza
+    g.setColorAt(0, QColor(255, 255, 255, 0))
+    g.setColorAt(1, c.color(2, 0.55 * alpha, white=0.65))
+    _aa(p, c, False)
+    p.fillRect(QRectF(x - 240, 1, 250, 26), g)
+    p.setPen(Qt.NoPen)
+    p.setBrush(c.color(2, 0.8 * alpha, white=0.75))
+    p.drawRects([QRectF(x - 150 * borde.noise(j, 41), 3 + 21 * borde.noise(j, 42), 30 + 50 * borde.noise(j, 43), 2)
+                 for j in range(6 if c.light else 12)])
+    p.setBrush(Qt.NoBrush)
+    _aa(p, c, True)
+
+
 def _chalk(p, c):
     P = c.P
     w = P / max(1, round(P / 340))
@@ -404,9 +662,13 @@ def _chalk(p, c):
     _aa(p, c, False)
     p.fillRect(QRectF(c.s0 - 2, 0, c.s1 - c.s0 + 4, 24), _black(0.6))  # pizarra, de una vez: sin costuras
     _aa(p, c, True)
+    p.setOpacity(_live(c))
     for i, x in _tiles(c, w):  # cada tramo, una tiza de otro color
         p.drawPixmap(QPointF(x, 0),
                      _cached(c, ("chalk", c.light, i % 3, boil, thick), lambda: _chalk_tile(c, w, i % 3, boil, thick)))
+    p.setOpacity(1.0)
+    if c.chorus > 0.02:
+        _chalk_dust(p, c)
     for t, bn in c.ev.beats:  # cae polvo de tiza
         age = c.now - t
         if 0 <= age < 0.55:
@@ -415,23 +677,9 @@ def _chalk(p, c):
             p.setBrush(c.color(bn, 0.85 * (1 - age / 0.55), white=0.2))
             p.drawRects(fall)
     p.setBrush(Qt.NoBrush)
-    if c.drop_age < 2.2:  # garabatos en bucle
-        loops, run = [], []
-        for x in _grid(c, 12 if c.light else 9, 30):
-            k = _drop(c, x, 0.1, 0.8)
-            if k > 0.05:
-                a = TAU * x / 48
-                run.append(QPointF(x + 16 * math.sin(a), 30 + 14 * k * math.cos(a)))
-            elif run:
-                loops.append(run)
-                run = []
-        segs = [QLineF(a, b) for pts in loops + [run] for a, b in zip(pts, pts[1:])]
-        p.translate(0, 2.2)
-        p.setPen(_pen(_black(0.6), 1))  # sombra fina desplazada: casi gratis
-        p.drawLines(segs)
-        p.translate(0, -2.2)
-        p.setPen(QPen(c.color(1, 0.95, white=0.3), 2.8, Qt.SolidLine, Qt.FlatCap))
-        p.drawLines(segs)
+    smudge = _chalk_smudge(c)
+    if smudge:
+        _chalk_scribble(p, c, *smudge)
     for wn, age, x in _words(c, 1.0, 200):  # subrayado que se dibuja
         done = _ease(age / 0.35)
         a = _fade(age, 1.0)
@@ -495,23 +743,66 @@ def _fold(c, col, h, tip, cell):
     return _pixmap(c, w + 10, h + 5, go)
 
 
+def _zigzag_tile(c, w):
+    """Tira de papel plegado en zigzag (estribillo): 4 triángulos a dos tonos por tesela, sin costura."""
+    q, top, band = w / 4, 20, 12
+
+    def go(g):
+        g.setPen(Qt.NoPen)
+        for j in range(-1, 4):  # el que sobresale por la derecha lo repite el -1 de la tesela siguiente
+            x = j * q
+            pts = ((x, top), (x + q, top + band), (x + 2 * q, top)) if j % 2 == 0 else \
+                  ((x, top + band), (x + q, top), (x + 2 * q, top + band))
+            g.setBrush(c.color(j % 2 + 1, 0.95, **({"white": 0.35} if j % 2 else {"black": 0.3})))
+            _poly(g, pts)
+        if not c.light:
+            g.setPen(_pen(_black(0.45), 1))
+            g.drawLine(QPointF(0, top + band + 1), QPointF(w, top + band + 1))
+
+    return _pixmap(c, w, 34, go)
+
+
 def _origami(p, c):
     fold = _sweep(c, 600, 260)
     bn = c.ev.beats[-1][1] if c.ev.beats else 0
     cell = 54 if c.light else 40
+    flipping = c.drop_age < origami.DROP_END
+    p.setOpacity(_live(c))
     for i, x in _tiles(c, cell, 9, 12):
-        k, acc = _drop(c, x, 0.12, 0.7), fold(x)
-        h = 16 + 3 * math.sin(c.now * 1.3 + i * 0.9) + 16 * k
+        acc = fold(x)
+        h = 16 + 3 * math.sin(c.now * 1.3 + i * 0.9)
         if (i + bn) % 2:
             h *= 1 - 0.4 * c.beat
         h = round(h * (1 + acc * (0.8 if i % 2 else -0.6)))  # acordeón
         tip = 2 * round(2.5 * math.sin(c.now * 0.9 + i))
-        p.drawPixmap(QPointF(x, 0), _cached(c, ("fold", c.light, i % 3, h, tip), lambda: _fold(c, i % 3, h, tip, cell)))
-    if c.drop_age < 2.2:  # bandada en la cresta del frente
-        for i, x in c.items(280 if c.light else 190):
-            k = _drop(c, x, 0.1, 0.6)
+        f = 1.0
+        if flipping:  # drop: cada pliegue se voltea cuando le llega la ola diagonal (desde abajo a la izquierda)
+            sx, sy = _xy(c, x + cell / 2)
+            f = origami.flip(c.drop_age, math.hypot(sx, c.h - sy))
+        col = i % 3 if f > 0 else (i + 1) % 3  # el dorso enseña el color siguiente
+        pm = _cached(c, ("fold", c.light, col, h, tip), lambda: _fold(c, col, h, tip, cell))
+        if f > 0.98:
+            p.drawPixmap(QPointF(x, 0), pm)
+        else:
+            mid = x + cell * 0.48
+            p.save()
+            p.translate(mid, 0)
+            p.scale(max(0.04, abs(f)) * (1 if f > 0 else -1), 1)
+            p.drawPixmap(QPointF(-cell * 0.48, 0), pm)
+            p.restore()
+    if c.chorus > 0.02:  # estribillo: zigzag de papel plegado
+        zw = c.P / max(1, round(c.P / (72 if c.light else 56)))
+        tile = _cached(c, ("zigzag", c.light), lambda: _zigzag_tile(c, zw))
+        p.setOpacity(c.chorus * (0.55 + 0.25 * c.lift) * _live(c))
+        for _, x in _tiles(c, zw, -14):
+            p.drawPixmap(QPointF(x, 0), tile)
+    p.setOpacity(1.0)
+    if flipping:  # al voltearse, cada pliegue suelta una grulla
+        for i, x in c.items(280 if c.light else 150):
+            sx, sy = _xy(c, x)
+            k = -origami.flip(c.drop_age, math.hypot(sx, c.h - sy))
             if k > 0.05:
-                _crane(p, c, x, 28 + 16 * k, 8 + 8 * k, i, math.sin(c.now * 18 + i), k,
+                _crane(p, c, x, 30 + 14 * k, 8 + 7 * k, i, math.sin(c.now * 18 + i), k,
                        1 if borde.dist(x, c.w / 2, c.P) > 0 else -1)
     for n, age, x in _words(c, 1.1, 200):  # grulla que vuela
         _crane(p, c, x + 170 * _ease(age / 1.1), 26 + 10 * math.sin(age * 4), 18, n,
@@ -554,24 +845,104 @@ def _blob_sprite(c, r, yc, neck):
     return _pixmap(c, 2 * foot + 4, height, go), x, top
 
 
-def _put_blob(p, c, x, r, yc, neck):
+def _put_blob(p, c, x, r, yc, neck, dy=0.0):
     key = ("blob", c.light, round(r), round(yc), round(neck))
     pm, ox, top = _cached(c, key, lambda: _blob_sprite(c, *key[2:]))
-    p.drawPixmap(QPointF(x - ox, top), pm)
+    p.drawPixmap(QPointF(x - ox, top + dy), pm)
+
+
+LAVA_CRACK = lava.crack_shape()  # (grieta, vetas) en unidades, la misma que abre la escena
+
+
+def _heat_rgb(heat):
+    """Color de la grieta: blanco (1) → naranja → rojo brasa (0); sin pasar por marrón."""
+    stops = ((0.0, (120, 18, 10)), (0.5, (255, 96, 20)), (0.8, (255, 190, 90)), (1.0, (255, 248, 230)))
+    for (a, ca), (b, cb) in zip(stops, stops[1:]):
+        if heat <= b:
+            t = (heat - a) / (b - a)
+            return tuple(round(u + (v - u) * t) for u, v in zip(ca, cb))
+    return stops[-1][1]
+
+
+def _lava_rise(c):
+    """Estribillo: función s -> 0..1 de la lava que sube por los lados desde abajo (y llena el borde inferior)."""
+    if c.chorus < 0.02:
+        return None
+    level = c.h * (0.22 + 0.3 * c.lift) + 24 * math.sin(c.now * 0.8)
+    a, b = c.w + c.h, 2 * c.w + c.h
+
+    def rise(s):
+        if a <= s % c.P <= b:
+            return c.chorus
+        x, y = _xy(c, s)
+        if x not in (0.0, float(c.w)):
+            return 0.0
+        return c.chorus * clamp((level - (c.h - y)) / 140)
+    return rise
+
+
+def _lava_crack(p, c, crack):
+    """Drop (lava.crack): una grieta incandescente se abre por el borde inferior del centro hacia fuera."""
+    reveal, heat, alpha = crack
+    if reveal <= 0:
+        return
+    main, veins = LAVA_CRACK
+    mid, half = c.w + c.h + c.w / 2, c.w * 0.48  # centro del borde de abajo (en s; x de pantalla crece hacia -s)
+
+    def at(x, y):
+        return QPointF(mid - x * half, 18 + 14 * y)
+
+    pts = [at(x, y) for x, y in main if abs(x) <= reveal]
+    rgb = _heat_rgb(heat)
+    segs = [QLineF(a, b) for a, b in zip(pts, pts[1:])]
+    for vein in veins:
+        if abs(vein[0][0]) <= reveal:
+            x0 = vein[0][0]  # la veta, más corta a lo largo: en un borde de 60 px se ve como una rama hacia dentro
+            vp = [at(x0 + (x - x0) * 0.2, y) for x, y in vein]
+            segs += [QLineF(a, b) for a, b in zip(vp, vp[1:])]
+    segs = [g for g in segs if c.s0 - 20 < g.x1() < c.s1 + 20]  # solo lo de este tramo (las esquinas son cortas)
+    if not segs:
+        return
+    for width, a, tone in ((7, 0.45, rgb), (2.4, 1.0, _heat_rgb(min(1.0, heat + 0.3)))):
+        # punta plana: con trazo ancho es mucho más rápida que la redonda
+        p.setPen(QPen(QColor(*tone, round(255 * a * alpha)), width, Qt.SolidLine, Qt.FlatCap, Qt.RoundJoin))
+        p.drawLines(segs)
 
 
 def _lava(p, c):
-    p.fillRect(QRectF(c.s0 - 2, 0, c.s1 - c.s0 + 4, 4), c.color(0, 0.8, black=0.15))
+    rise = _lava_rise(c)
+    crack = lava.crack(c.drop_age)
+    bottom = _touches(c, c.w + c.h, 2 * c.w + c.h)
+    if rise and (bottom or c.s0 >= c.w):  # la capa de lava del borde se ensancha donde sube
+        pts = [QPointF(x, 4 + 16 * rise(x) + 3 * rise(x) * math.sin(x / 31 + c.now * 2)) for x in _grid(c, 24, 30)]
+        p.setBrush(c.color(0, 0.8, black=0.15))
+        _aa(p, c, False)  # relleno grande: sin antialias (no se nota)
+        _poly(p, [(pts[0].x(), -2)] + [(q.x(), q.y()) for q in pts] + [(pts[-1].x(), -2)])
+        _aa(p, c, True)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(_pen(c.color(2, 0.7 * c.chorus, white=0.35), 1.6))
+        _strip(p, pts)
+    else:
+        p.fillRect(QRectF(c.s0 - 2, 0, c.s1 - c.s0 + 4, 4), c.color(0, 0.8, black=0.15))
     heat = _sweep(c, 600, 220)
+    p.setOpacity(_live(c))
     for i, x in _drift(c, 110 if c.light else 74, 4, 60):
         a = borde.noise(i)
         phase = math.sin(TAU * (c.now / 6 + borde.noise(i, 1)))
-        k = _drop(c, x, 0.2, 0.8)
+        k, up = 0.0, rise(x) if rise else 0.0
+        if crack and bottom:  # sobre la grieta abierta las gotas se calientan y se sueltan
+            u = abs(borde.dist(x, c.w + c.h + c.w / 2, c.P)) / (c.w * 0.48)
+            if u <= crack[0]:
+                k = crack[2] * (0.4 + 0.6 * crack[1])
         r = 8 + 9 * a + 4 * c.beat + 5 * heat(x)
         yc = 5 + r * 0.25 + 6 * (phase + 1) * borde.noise(i, 2) + 20 * k
-        _put_blob(p, c, x, r, yc, max(2.0, r * (0.65 - 0.5 * k)))
+        dy = 14 * up  # donde sube la lava la gota cuelga de la capa ancha (se mueve, no se hornea otra)
+        _put_blob(p, c, x, r, yc, max(2.0, r * (0.65 - 0.5 * k)), dy)
         if k > 0.1:  # se desprende una gotita
-            _put_blob(p, c, x + 4 * a, 2 + 4 * k, yc + r + 8 * k, 0)
+            _put_blob(p, c, x + 4 * a, 2 + 4 * k, yc + r + 8 * k, 0, dy)
+    p.setOpacity(1.0)
+    if crack and bottom:
+        _lava_crack(p, c, crack)
     for n, age, x in _words(c, 1.1, 160):  # una gota sale y vuelve
         t = math.sin(math.pi * min(1.0, age / 1.1)) ** 0.6
         grow = min(1.0, age / 0.1) * min(1.0, max(0.0, 0.6 - t) / 0.15)  # la unida nace y se recoge
@@ -604,18 +975,57 @@ def _put_cube(p, c, col, x, d0, h, hw=10):
     p.drawPixmap(QPointF(x - hw - 1, d0 - 1), _cached(c, ("cube", c.light, col, h, hw), lambda: _cube(c, col, h, hw)))
 
 
+def _cubes_sweep(p, c, half, alpha):
+    """Drop (cubes.sweep): barrido blanco de 6 px del centro hacia fuera, arriba y abajo."""
+    _aa(p, c, False)
+    for mid in (c.w / 2, c.w + c.h + c.w / 2):
+        x = c.visible(mid, c.w / 2)
+        if x is None:
+            continue
+        r = half * c.w / 2
+        p.fillRect(QRectF(x - r, 0, 2 * r, 6), QColor(255, 255, 255, round(230 * alpha)))
+        for side in (-1, 1):  # cabezas más brillantes
+            p.fillRect(QRectF(x + side * r - 14, 0, 28, 9), QColor(255, 255, 255, round(255 * alpha)))
+    _aa(p, c, True)
+
+
 def _cubes(p, c):
     p.fillRect(QRectF(c.s0 - 2, 0, c.s1 - c.s0 + 4, 5), _black(0.35))  # penumbra
     rise = _sweep(c, 600, 200)
-    p.setOpacity(0.75)
+    clearing = c.drop_age < cubes.CLEAR
+    base = 0.75 * _live(c)
+    p.setOpacity(base)
     for i, x in c.items(44 if c.light else 24):
-        h = 20 + 3 * math.sin(c.now * 1.6 + i * 0.55) + 7 * c.beat * (0.5 + 0.5 * math.sin(i * 0.8 - c.now * 9))
-        h += 10 * rise(x)
-        k = _drop(c, x, 0.12, 0.7)
-        _put_cube(p, c, i, x, 0, h)
-        if k > 0.02:  # el cubo se suelta, cae hacia dentro y vuelve a apilarse
-            _put_cube(p, c, i + 1, x + 8 * k * (borde.noise(i, 1) - 0.5), 8 + 26 * k * (0.4 + borde.noise(i)), 18)
+        # la ola crece con la fuerza de la canción y en el estribillo las torres suben
+        h = 20 + (1.5 + 5 * c.lift) * math.sin(c.now * 1.6 + i * 0.55)
+        h += 7 * c.beat * (0.3 + c.lift) * (0.5 + 0.5 * math.sin(i * 0.8 - c.now * 9))
+        h += 10 * rise(x) + 9 * c.chorus * (0.5 + 0.5 * borde.noise(i, 4))
+        st = None
+        if clearing:  # drop: line clear arriba y abajo, del centro hacia fuera (cubes.clear)
+            sx, sy = _xy(c, x)
+            if sy in (0.0, float(c.h)):
+                st = cubes.clear(c.drop_age, abs(sx - c.w / 2) / (c.w / 2))
+        if st is None:
+            _put_cube(p, c, i, x, 0, h)
+            continue
+        fall, alpha, white = st
+        if alpha > 0.02:
+            p.setOpacity(base * alpha)
+            _put_cube(p, c, i, x, 18 * fall, h)
+            p.setOpacity(base)
+            if white > 0.02:  # la franja se ilumina (un rectángulo: sin hornear nada en el drop)
+                p.fillRect(QRectF(x - 10, 18 * fall, 20, h), QColor(255, 255, 255, round(255 * alpha * white * 0.8)))
+    if c.chorus > 0.02:  # estribillo: píxeles isométricos que suben hacia dentro
+        for i, x in c.items(80 if c.light else 40):
+            if borde.noise(i, 30) > c.chorus:
+                continue
+            t = (c.now * (0.35 + 0.3 * borde.noise(i, 31)) + borde.noise(i, 32)) % 1.0
+            p.setOpacity(base * c.chorus * min(1.0, 4 * t) * (1 - t))
+            _put_cube(p, c, i + 2, x + 10 * borde.noise(i, 33) + 3 * math.sin(c.now + i), 8 + 44 * t, 7, 4)
     p.setOpacity(1.0)
+    sweep = cubes.sweep(c.drop_age)
+    if sweep:
+        _cubes_sweep(p, c, *sweep)
     for n, age, x in _words(c, 0.9, 60):  # tres cubos suben
         p.setOpacity(_fade(age, 0.9))
         for j in range(3):
@@ -648,10 +1058,64 @@ def _burst(p, c, x, y, age, life, radius, count, col, seed):
     p.drawPoints(tips)
 
 
+def _gold_sparks(p, c):
+    """Estribillo: chispas doradas que caen despacio y centellean por todo el borde."""
+    dots = ([], [])
+    for i, x in c.items(30 if c.light else 20, 20):
+        if borde.noise(i, 40) > c.chorus:
+            continue
+        t = (c.now * (0.25 + 0.3 * borde.noise(i, 41)) + borde.noise(i, 42)) % 1.0
+        tw = 0.5 + 0.5 * math.sin(c.now * (5 + 4 * borde.noise(i, 43)) + 9 * i)
+        size = 1.5 + 2 * tw * (1 - t)
+        dots[tw > 0.75].append(QRectF(x + 6 * math.sin(c.now + i), 4 + 40 * t, size, size))
+    p.setPen(Qt.NoPen)
+    for col, rects in zip((GOLD, GOLD_HI), dots):
+        p.setBrush(col)
+        p.drawRects(rects)
+    p.setBrush(Qt.NoBrush)
+
+
+def _palm(p, c, t):
+    """Drop (fireworks.palm_phase): la palmera dorada estalla arriba en el centro y sus ramas caen por los dos lados."""
+    alpha = fireworks.palm_fade(t)
+    if t < 0.9:
+        x = c.visible(c.w / 2, 90)
+        if x is not None:
+            _burst(p, c, x, 26, t, 0.9, 64, 12 if c.light else 22, 2, 7)
+    reach = c.w / 2 + 0.95 * c.h  # de arriba en el centro hasta casi abajo de cada lado
+    glow, core, tips = [], [], []
+    f = 1 - (1 - min(1.0, t / fireworks.PALM_LIFE)) ** 2.6  # se abre rápido y luego cae despacio
+    for j in range(12 if c.light else 26):
+        side = 1 if j % 2 else -1
+        dist = reach * f * (0.62 + 0.38 * borde.noise(j, 50))
+        x = c.visible(c.w / 2 + side * dist, 220)
+        if x is None:
+            continue
+        d = 5 + 42 * borde.noise(j, 51) * min(1.0, t * 3) + 4 * math.sin(t * 3 + j)
+        length = 40 + 110 * f * borde.noise(j, 52)  # la estela del sauce se alarga al caer
+        tail = QPointF(x - side * length, d - 4)
+        head = QPointF(x, d)
+        glow.append(QLineF(tail, head))
+        core.append(QLineF(QPointF(x - side * length * 0.5, d - 2), head))
+        tips.append(head)
+    if not glow:
+        return
+    if not c.light:
+        p.setPen(QPen(QColor(200, 110, 20, round(150 * alpha)), 4.5, Qt.SolidLine, Qt.FlatCap))
+        p.drawLines(glow)
+    p.setPen(QPen(QColor(GOLD.red(), GOLD.green(), GOLD.blue(), round(240 * alpha)), 2, Qt.SolidLine, Qt.FlatCap))
+    p.drawLines(core)
+    p.setPen(_pen(QColor(255, 246, 214, round(255 * alpha)), 3.5))
+    p.drawPoints(tips)
+
+
 def _fireworks(p, c):
     p.fillRect(QRectF(c.s0 - 2, 0, c.s1 - c.s0 + 4, 3), c.color(0, 0.6))  # rescoldo
     tails, heads = [[], [], [], []], [[], [], []]
+    keep = 0.35 + 0.7 * c.lift  # en calma suben pocas brasas; a tope, todas
     for i, x in c.items(28 if c.light else 19):
+        if borde.noise(i, 13) > keep:
+            continue
         t = (c.now * (0.22 + 0.25 * borde.noise(i)) + borde.noise(i, 1)) % 1.0
         size = 4.5 * (1 - t) + 1.5
         ex, d = x + 8 * math.sin(t * 5 + i), 2 + 27 * t
@@ -672,16 +1136,15 @@ def _fireworks(p, c):
         first, prev = prev is None or int(t * 2) != int(prev * 2), t
         age = c.now - t
         if first and 0 <= age < 0.65:
-            x = c.visible(borde.spot(n + 3) * c.P, 70)
-            if x is not None:
-                _burst(p, c, x, 27, age, 0.65, 30, 12, n, n)
-    if c.drop_age < 2.0:  # seis estallidos escalonados
-        for j in range(6):
-            age = c.drop_age - 0.15 * j
-            if 0 <= age < 0.9:
-                x = c.visible(c.w / 2 + (1 if j % 2 else -1) * (j // 2 + 0.5) * c.P / 6, 90)
+            for k in (0, 0.5) if c.chorus > 0.5 else (0,):  # estribillo: dobles (enfrente) y más grandes
+                x = c.visible((borde.spot(n + 3) + k) * c.P % c.P, 70)
                 if x is not None:
-                    _burst(p, c, x, 29, age, 0.9, 46, 10 if c.light else 18, j, j)
+                    _burst(p, c, x, 27, age, 0.65, 30 + 14 * c.chorus, 12, n, n)
+    if c.chorus > 0.02:
+        _gold_sparks(p, c)
+    phase = fireworks.palm_phase(c.drop_age)
+    if phase and phase[0] == "burst":
+        _palm(p, c, phase[1])
     prev = -1.0
     for t, n, _ in c.ev.words:  # palabra: cohete con estela y estallido pequeño
         skip, prev = t - prev < 0.34, t

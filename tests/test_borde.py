@@ -119,6 +119,7 @@ class Painting(unittest.TestCase):
         for setting in ("high", "light"):
             for style in kinetic.STYLES:
                 g = make(style, self.W, self.H, setting)
+                g.set_section("intense", True)  # el caso más cargado: estribillo a tope
                 runs = []
                 for _ in range(3):
                     spent = 0.0
@@ -189,6 +190,28 @@ class Painting(unittest.TestCase):
                 shots.append(img)
             self.assertNotEqual(shots[0], shots[1], (style, "golpe"))
             self.assertNotEqual(shots[0], shots[2], (style, "palabra"))
+
+    def test_sigue_la_fuerza_de_la_cancion(self):
+        """Los bordes de los 20 estilos nuevos cambian con la fuerza de la escena (Ctx.lift) y en el estribillo."""
+        w, h, now = 640, 360, 3000.37  # fuera de fase entera (la persecución de bombillas va por segundos)
+        cols = [tuple(v / 255 for v in rgb) for rgb in PALETTE]
+        rich = ("cubes fireworks marquee arcade comic hologram flap garden storm stitch "
+                "eclipse lantern laser ransom frost noir prism blueprint tunnel chrome").split()
+        for style in rich:
+            shots = []
+            for lift, chorus in ((0.15, 0.0), (0.85, 0.0), (0.85, 1.0)):
+                ev = borde.Events()
+                ev.beat(now - 0.1)
+                c = borde_view.Ctx(now, w, h, glow.THICK, cols, 0.3, False, ev, {}, 1.0)
+                c.lift, c.chorus = lift, chorus
+                img = blank(w, h)
+                q = QPainter(img)
+                for strip in range(4):
+                    borde_view.paint(q, style, strip, c)
+                q.end()
+                shots.append(img)
+            self.assertNotEqual(shots[0], shots[1], (style, "fuerza"))
+            self.assertNotEqual(shots[1], shots[2], (style, "estribillo"))
 
 
 if __name__ == "__main__":

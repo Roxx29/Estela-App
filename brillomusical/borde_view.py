@@ -3,13 +3,13 @@
 Cada borde es una función paint(p, c) que dibuja en coordenadas de la cinta: x = s (a lo largo del
 perímetro) e y = d (hacia dentro, 0..c.T). Se la llama una vez por tramo visible [c.s0, c.s1]; el giro,
 el recorte de la franja, el halo de fondo y la opacidad los pone este módulo.
-Los módulos borde_a/b/c registran BORDERS = {estilo: (paint, halo)}.
+Los módulos borde_a/b/c/d registran BORDERS = {estilo: (paint, halo)}.
 """
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QPixmap, QPolygonF, QRadialGradient,
                            QTransform)
 
-from . import borde, effects
+from . import arc, borde, effects
 
 BORDERS = {}
 
@@ -17,7 +17,7 @@ BORDERS = {}
 class Ctx:
     """Todo lo que un borde necesita en un fotograma."""
 
-    def __init__(self, now, w, h, t, cols, energy, light, ev, cache, dpr):
+    def __init__(self, now, w, h, t, cols, energy, light, ev, cache, dpr, section=("normal", False), st=None):
         self.now, self.w, self.h, self.T, self.P = now, w, h, t, 2 * (w + h)
         self.energy, self.light, self.ev, self.cache, self.dpr = energy, light, ev, cache, dpr
         self.cols = [tuple(round(v * 255) for v in c) for c in cols]  # 3 colores de la carátula (RGB 0..255)
@@ -26,6 +26,10 @@ class Ctx:
         self.drop = effects.env(self.drop_age, 0.15, 1.5)  # oleada del momento fuerte
         self.word = effects.env(now - ev.words[-1][0], 0.05, 0.3) if ev.words else 0.0  # solo para efectos locales
         self.line = effects.env(now - ev.lines[-1][0], 0.08, 0.6) if ev.lines else 0.0
+        # parte de la canción, sin saltos: chorus 0..1 y lift 0..1 (calma ~0,15 · estrofa ~0,4 · estribillo ~0,75 · drop ~1)
+        st = {} if st is None else st
+        self.chorus = arc.ramp(st, "chorus", 1.0 if section[1] else 0.0, now, arc.CHORUS_IN)
+        self.lift = arc.lift_of(arc.mood_level(st, section[0], now), self.chorus, self.drop, energy)
         self.s0 = self.s1 = 0.0
 
     def color(self, i=0, alpha=1.0, white=0.0, black=0.0):
@@ -94,7 +98,7 @@ def halo(style):
     return BORDERS.get(style, BORDERS["constellation"])[1]
 
 
-from . import borde_a, borde_b, borde_c  # noqa: E402  (imports explícitos para PyInstaller)
+from . import borde_a, borde_b, borde_c, borde_d  # noqa: E402  (imports explícitos para PyInstaller)
 
-for _m in (borde_a, borde_b, borde_c):
+for _m in (borde_a, borde_b, borde_c, borde_d):
     BORDERS.update(_m.BORDERS)

@@ -19,7 +19,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
-from . import borde, borde_view, effects
+from . import arc, borde, borde_view, effects
 
 THICK = 60  # px lógicos
 CORE = 3  # núcleo brillante
@@ -170,6 +170,7 @@ class Glow:
         self.style_t0 = -1e9
         self.style_cache, self.style_key = {}, None
         self.style_now, self.style_cols = 0.0, []  # instante y colores con los que se pinta el borde
+        self.section, self.section_st = ("normal", False), {}  # ambiente y estribillo: el borde evoluciona
         self.ticking = False
         self.paint_ms, self.frames_n, self.stat_t, self.half, self.skip = 0.0, 0, time.monotonic(), False, False
         self.slow_periods = 0
@@ -224,6 +225,10 @@ class Glow:
 
     def set_energy(self, e):
         self.energy = e
+
+    def set_section(self, mood, chorus):
+        """Parte de la canción (ambiente calm/normal/intense y si es estribillo): Ctx.lift la sigue."""
+        self.section = (mood, bool(chorus))
 
     def visible(self):
         return self.strips[0].isVisible()
@@ -392,7 +397,7 @@ class Glow:
         p.save()
         p.translate(self.screen.x() - strip.x(), self.screen.y() - strip.y())
         c = borde_view.Ctx(self.style_now, self.screen.width(), self.screen.height(), THICK, cols, self.energy, light,
-                           self.events, self.style_cache, dpr)
+                           self.events, self.style_cache, dpr, self.section, self.section_st)
         borde_view.paint(p, style, strip.edge, c)
         p.restore()
         if level < 0.999:

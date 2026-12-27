@@ -5,19 +5,26 @@ La letra y el recorrido de las luces salen de la posición de la canción (pausa
 import colorsys
 import math
 
-IGNITE = 0.18  # la palabra se enciende de izquierda a derecha
+from . import arc
+from .effects import bump, clamp, out_back, out_cubic, out_quint, smooth, stagger
+
+LETTER = 0.025  # s por letra: la palabra se enciende letra a letra de izquierda a derecha
+IGNITE = 0.18  # tope del barrido de encendido de una palabra
 COOL = 0.30  # de encendida a "cantada"
-STEP = 0.08  # un paso del recorrido del marco
-PERIOD = 5  # una luz viva cada 5 bombillas: 2,5 encendidos por segundo en cada una
+PRE = 0.10  # anticipación: el filamento se calienta antes de encenderse
+POP = 1.04  # escala de la que suena; el hueco entre palabras ya la reserva (no se pierde el espacio)
+PERIOD = 5  # una luz viva cada 5 bombillas
 TAIL = (1.0, 0.62, 0.22, 0.0, 0.0)  # brillo según la distancia a la cabeza
-DROP, DROP_HZ = 1.0, 3  # alterno par/impar
+RESERVE = (255, 179, 71)  # #FFB347: bombilla cálida para carátulas grises
+THEATER = (132, 16, 30)  # rojo de teatro del telón (el acento solo lo tiñe ≤ 22 %)
+# momento firma «persecución que acaba en todo encendido»: apagón, aceleración a 40 pasos/s y cola
+GATHER, IMPACT, DROP = 0.12, 0.40, 1.6
 WAVE, WAVE_WIDTH = 0.45, 0.13
-EXIT = 0.24  # la línea anterior sube y se apaga
 THRESHOLD = 120  # alfa mínimo del texto para poner una bombilla
 
 
 def _clamp(v):
-    return max(0.0, min(1.0, v))
+    return clamp(v)
 
 
 def _rgb(h, l, s):
@@ -26,29 +33,97 @@ def _rgb(h, l, s):
 
 
 def tones(rgb):
-    """(tono de la portada, segundo tono). Portada gris o negra: rojo de teatro y dorado."""
+    """(acento del marco, segundo tono). Gris o negra: bombilla cálida #FFB347 y dorado.
+
+    Amarillos giran hacia naranja y verde-amarillos hacia esmeralda, para que al oscurecer no salga oliva."""
     h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in rgb))
-    gray = s < 0.18 or not 0.04 < l < 0.97
-    if gray:
-        h, s = 0.985, 0.72
-    s = min(0.85, max(0.55, s))
-    return _rgb(h, 0.52, s), _rgb(0.12 if gray else h + 0.45, 0.60, 0.85)
+    if s < 0.18 or not 0.04 < l < 0.97:
+        return RESERVE, _rgb(0.12, 0.60, 0.85)
+    deg = h * 360
+    if 40 <= deg < 70:
+        h -= 15 / 360
+    elif 70 <= deg < 100:
+        h += 25 / 360
+    green = 70 <= deg < 160
+    return _rgb(h, 0.58 if green else 0.55, min(0.85, max(0.62, s))), _rgb(h + 0.45, 0.60, 0.85)
 
 
-def ignite(tw, dur):
-    """(fracción encendida de izquierda a derecha, opacidad de la luz plena, ya cantada) a tw segundos de empezar."""
+def sweep_time(n, dur):
+    """Duración del encendido letra a letra (25 ms por letra, como mucho min(0,18, 0,5·dur))."""
+    return max(0.04, min(LETTER * max(1, n), IGNITE, 0.5 * max(dur, 0.08)))
+
+
+def ignite(tw, dur, n=6):
+    """(fracción encendida de izquierda a derecha, opacidad de la luz plena, ya cantada) a tw s de empezar."""
     if tw < 0:
         return 0.0, 0.0, False
-    done = tw > max(dur, IGNITE)
-    a = 1 - _clamp((tw - max(dur, IGNITE)) / COOL) if done else 1.0
-    return _clamp(tw / IGNITE), a, done
+    sw = sweep_time(n, dur)
+    done = tw > max(dur, sw)
+    a = 1 - _clamp((tw - max(dur, sw)) / COOL) if done else 1.0
+    return _clamp(tw / sw), a, done
 
 
-def chase(i, pos, drop_age):
-    """Brillo 0..1 de la bombilla i del marco."""
-    if 0 <= drop_age < DROP:
-        return 1.0 if (int(drop_age * DROP_HZ * 2) + i) % 2 == 0 else 0.0
-    return TAIL[(int(pos / STEP) - i) % PERIOD]
+def warm(tw):
+    """Anticipación 0..1: el filamento de la palabra siguiente se calienta en los PRE s previos."""
+    return smooth((tw + PRE) / PRE) if -PRE <= tw < 0 else 0.0
+
+
+def pop(tw, dur):
+    """Escala de la palabra: encoge un pelo al calentarse, crece a POP con sobrepaso y vuelve al enfriarse."""
+    if tw < 0:
+        return 1 - 0.015 * warm(tw)
+    grow = (POP - 1) * min(1.0, out_back(_clamp(tw / 0.22), 1.3))
+    if tw > dur:
+        grow *= 1 - smooth((tw - dur) / COOL)
+    return 1 + grow
+
+
+def entry(age, i, n):
+    """Alfa de la palabra i al entrar la línea: se encienden en ola (60-90 ms, huecos que se acortan)."""
+    return out_quint((age - stagger(i, n, min(0.27, 0.075 * max(1, n - 1)))) / 0.12)
+
+
+def rate(lift, drop_age):
+    """Pasos por segundo de la persecución: 4 en calma, ~10 con fuerza; en el drop acelera hasta 40 y vuelve."""
+    base = 4 + 6 * lift
+    if GATHER <= drop_age < IMPACT:
+        return base + (40 - base) * ((drop_age - GATHER) / (IMPACT - GATHER)) ** 2
+    if IMPACT <= drop_age < DROP:
+        return 40 + (base - 40) * out_cubic((drop_age - IMPACT) / (DROP - IMPACT))
+    return base
+
+
+def allon(age):
+    """Luz plena de todas las bombillas en el drop: 0 en el apagón, sube hasta 1 en el impacto y baja en la cola."""
+    if not GATHER <= age < DROP:
+        return 0.0
+    if age < IMPACT:
+        return smooth((age - GATHER) / (IMPACT - GATHER))
+    return 1 - smooth((age - IMPACT) / (DROP - IMPACT))
+
+
+def chase(i, phase, drop_age=-1.0):
+    """Brillo 0..1 de la bombilla i del marco; phase en pasos (avanza con rate() y un paso por golpe)."""
+    if 0 <= drop_age < GATHER:
+        return 0.0  # recogida: el marco se apaga
+    lit = TAIL[(int(phase) - i) % PERIOD]
+    return max(lit, allon(drop_age))
+
+
+def counter(i, phase):
+    """Luz del acento que corre en sentido contrario en el estribillo."""
+    return TAIL[(int(phase) + i + 2) % PERIOD]
+
+
+def curtain_gap(chorus, drop_age):
+    """Apertura del telón por cada lado (fracción del ancho): 8 % en el estribillo y +3 % en la cola del drop."""
+    tail = bump((drop_age - IMPACT) / (DROP - IMPACT)) if IMPACT <= drop_age < DROP else 0.0
+    return 0.08 * chorus + 0.03 * tail
+
+
+def burnt(i, outro):
+    """¿La bombilla i ya se fundió? En el final se van apagando al azar (siempre las mismas), hasta el 70 %."""
+    return (i * 0.6180339 + 0.17) % 1.0 < 0.7 * outro
 
 
 def wave(dist, age):
@@ -60,12 +135,18 @@ def wave(dist, age):
     return (1 - u) * (1 - 0.5 * t) if u < 1 else 0.0
 
 
-def leave(age):
-    """(subida 0..1, opacidad) de la línea que se va; None si ya no se ve."""
-    if not 0 <= age < EXIT:
-        return None
-    t = age / EXIT
-    return t * t, (1 - t) ** 2
+def lines_at(times, ends, pos):
+    """(vieja, nueva, alfa_vieja, alfa_nueva, inicio de la entrada) con el cruce común de arc; la última línea
+    se queda y se funde en 1,8 s. Índices −1 = ninguna."""
+    old, new = arc.pair(times, ends, pos)
+    if new < 0:
+        return -1, -1, 0.0, 0.0, 0.0
+    a_old, a_new = arc.crossfade(pos, ends[old], times[new]) if old >= 0 else (0.0, 1.0)
+    if new == len(times) - 1 and pos > ends[new]:
+        a_new *= 1 - smooth((pos - ends[new] - 1.0) / 1.8)
+    t_in = arc.cross_start(ends[new - 1], times[new]) + 0.06 if new > 0 else times[new]
+    t_in = min(t_in, times[new] - 0.15)  # la ola de entrada empieza antes de la primera palabra
+    return old, new, a_old, a_new, t_in
 
 
 def frame_points(x, y, w, h, gap):

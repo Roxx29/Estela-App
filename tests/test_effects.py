@@ -69,5 +69,20 @@ class TestEnv(unittest.TestCase):
         self.assertEqual(effects.env(-1, 0.05, 0.3), 0.0)
 
 
+class TestCurvas(unittest.TestCase):
+    def test_curvas(self):
+        for f in (effects.smooth, effects.out_cubic, effects.out_quint, effects.in_out, effects.out_back):
+            self.assertAlmostEqual(f(0), 0.0, places=6)
+            self.assertAlmostEqual(f(1), 1.0, places=6)
+        self.assertGreater(max(effects.out_back(i / 100, 1.0) for i in range(101)), 1.03)
+        peak = max(effects.spring(i / 1000, 0.35, 0.6) for i in range(1000))
+        self.assertAlmostEqual(peak, 1.095, delta=0.01)
+        self.assertAlmostEqual(effects.spring(2.0), 1.0, places=3)
+        d = [effects.stagger(i, 6) for i in range(6)]
+        self.assertEqual(d[0], 0.0)
+        self.assertTrue(all(b > a for a, b in zip(d, d[1:])))
+        self.assertGreater(d[1] - d[0], d[5] - d[4])
+
+
 if __name__ == "__main__":
     unittest.main()

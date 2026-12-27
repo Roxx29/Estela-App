@@ -63,7 +63,9 @@ class TestKinetic(unittest.TestCase):
                              ("Chillwave", "hologram"), ("Punk", "comic"), ("Hard Rock", "storm"), ("Musicals", "marquee"),
                              ("Holiday", "fireworks"), ("Salsa y Tropical", "fireworks"), ("New Wave", "flap"),
                              ("Classical Crossover", "garden"), ("Baladas y Boleros", "garden"), ("Country", "stitch"),
-                             ("Regional Mexicano", "stitch")):
+                             ("Regional Mexicano", "stitch"), ("Psytrance", "tunnel"), ("Electro House", "laser"),
+                             ("Synthwave", "prism"), ("Y2K Pop", "chrome"), ("Darkwave", "eclipse"), ("Mandopop", "lantern"),
+                             ("Post-Punk", "ransom"), ("Shoegaze", "frost"), ("Trip-Hop", "noir"), ("Post-Rock", "blueprint")):
             self.assertEqual(kinetic.style_for(genre, kinetic.STYLES), style, genre)
         self.assertIsNone(kinetic.style_for(None))
         self.assertIsNone(kinetic.style_for(""))

@@ -13,12 +13,12 @@ import time
 import zlib
 from collections import OrderedDict, deque
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QFontInfo, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QFontInfo, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QLineEdit, QWidget
 
-from . import (backdrop, color, cover, dock, effects, finish, history, kinetic, layout, loco, lyrics, media, menu_view, neon,
-               nyc, panels, quality, ribbon, search_view, sheet, transitions, ui, vistas, wheel, ytm)
+from . import (backdrop, color, cover, dock, effects, finish, history, kinetic, layout, loco, lyrics, media, menu_view,
+               neon_view, nyc, nyc_view, panels, quality, ribbon, search_view, sheet, transitions, ui, vistas, wheel, ytm)
 from .color import FALLBACK
 
 # tamaños en fracción de la altura de la ventana: (estrella, texto)
@@ -186,6 +186,7 @@ class LyricsWindow(QWidget):
         self.trans_t0 = -1e9
         self.old_items, self.last_items, self.leaving_now = [], [], []
         self.animating = False
+        self.grain_t = 0.0  # reloj del grano: quieto en pausa
         frames.tick.connect(self._on_tick)  # 60 fps sincronizados con la pantalla, solo si hace falta
         # al final: restaurar una ventana maximizada lanza changeEvent, que ya necesita el estado de arriba
         geo = settings.value("lyrics_geometry")
@@ -938,7 +939,9 @@ class LyricsWindow(QWidget):
             self._loco_draw(p, now)
         w = self.width()
         # acabado: una vez por fotograma, encima del estilo (y de la instantánea de Loco) y debajo de avisos y paneles
-        self.finish.draw(p, w, self.height(), now, effects.env(now - self.beat_t, 0.04, 0.22), self.quality.light,
+        if self.animating:  # en pausa el grano se queda quieto, como el fondo
+            self.grain_t = now
+        self.finish.draw(p, w, self.height(), self.grain_t, effects.env(now - self.beat_t, 0.04, 0.22), self.quality.light,
                          paper=self.style in kinetic.FLAT)  # Cartel: plano, viñeta a media fuerza
         self._toast(p, now, w)
         snap = self.snap
@@ -1000,17 +1003,17 @@ class LyricsWindow(QWidget):
         if self.style == "ribbon":
             return self._ribbon(p, now, w, h)
         if self.style == "nyc":
-            return self._nyc(p, now, w, h)
+            return nyc_view.paint(self, p, now, w, h)
+        if self.style == "neon":
+            return neon_view.paint(self, p, now, w, h)
         if self.style in vistas.VIEWS:
             return vistas.VIEWS[self.style].paint(self, p, now, w, h)
         if self.bg is None:
             self._build_bg()
         age = now - self.trans_t0  # tiempo desde el último cambio de estrofa
         push = transitions.push(self.trans_P, age) if self.trans_P and not light else 0.0  # Ligera: sin ampliar el fondo
-        pulse = self.style in ("kinetic", "neon")  # Latido y Neón: fondo propio, sin estrellas ni portada difuminada
-        if self.style == "neon":
-            self._neon_bg(p, now, w, h)
-        elif pulse:
+        pulse = self.style == "kinetic"  # Latido: fondo propio, sin estrellas ni portada difuminada
+        if pulse:
             self._pulse(p, now, w, h)
         else:
             self.backdrop.draw(p, w, h, push=push, live=self.animating, shift=self.par)  # el fondo deriva: profundidad
@@ -1048,9 +1051,6 @@ class LyricsWindow(QWidget):
             return self._message(p, "Anuncio · la música vuelve enseguida")
         if self.style == "kinetic" and self.lines:
             return self._kinetic(p, pos, now, w, h, gap, hero)
-        self.neon_rects = []
-        if self.style == "neon" and self.lines:
-            return self._neon(p, pos, now, w, h, gap, hero)
         if not self.lines:
             self._leaving(p, self.trans_P, age)  # la última estrofa termina de irse
             if hero:  # pie discreto del grupo carátula + textos + barra
@@ -1601,425 +1601,15 @@ class LyricsWindow(QWidget):
             p.drawPixmap(full, pm, src)
         p.restore()
 
-    # --- Nueva York ---
-    def _nyc_line(self, pos, fm):
-        """Bloque que toca: (palabras, inicios, rectángulos, inicio de la siguiente, inicio de la línea, línea,
-        siguiente verso); una vez por línea."""
-        snap = self.snap
-        title = snap["title"].upper()
-        tl = [i for i, (_, x) in enumerate(self.lines) if any(c.isalnum() for c in x)]  # con texto (no "♪")
-        k = bisect.bisect_right([self.lines[i][0] for i in tl], pos) - 1
-        key = (tl[k] if k >= 0 else None, title)
-        if self.nyc_cache and self.nyc_cache[0] == key and self.nyc_cache[1] is self.lines:
-            return self.nyc_cache[2]
-        h = fm.height()
-        aspect = lambda x: fm.horizontalAdvance(x) / h  # noqa: E731
-        if k < 0:  # antes de la primera línea: el título solo
-            ws, starts = [title], [0.0]
-        else:
-            i = tl[k]
-            ws = [x.upper() for x in lyrics.words(self.lines[i][1])]
-            starts = lyrics.word_times(self.lines, i)
-            if k > 0:  # la última de la línea anterior abre el bloque (de ahí viene el paso entre líneas)
-                pw = lyrics.words(self.lines[tl[k - 1]][1])  # abre con la protagonista de la anterior (no un coro)
-                ws.insert(0, pw[nyc.hero([False] + [nyc.paren(x) for x in pw]) - 1].upper())
-            else:
-                ws.insert(0, title)
-            starts.insert(0, min(self.lines[i][0], starts[0]) - 1e-3)  # antes que la primera, siempre
-        # la siguiente línea empieza con su primera palabra si viene antes que su marca (LRC con tiempos por palabra)
-        t_next = (min(self.lines[tl[k + 1]][0], lyrics.word_times(self.lines, tl[k + 1])[0]) - 1e-3
-                  if k + 1 < len(tl) else None)
-        durs = [max(0.0, min(1.5, b - a)) for a, b in zip(starts, starts[1:] + [t_next or starts[-1] + 1.0])]
-        info = [(aspect(x), d, len(x), nyc.paren(x)) for x, d in zip(ws, durs)]
-        first = None
-        if k > 0:  # mismo alto que tenía al final de la línea anterior: el paso enlaza sin salto
-            prev_last = lyrics.word_times(self.lines, tl[k - 1])[-1]
-            # ya cantada: pequeña, que no domine a la que suena (el encuadre en pantalla no cambia: frame la ajusta)
-            first = nyc.size(len(ws[0]), max(0.0, min(1.5, starts[0] - prev_last))) * 0.6
-        rects = nyc.place(info, zlib.crc32(f"{title}|{key[0]}".encode()), first)
-        nxt = " ".join(lyrics.words(self.lines[tl[k + 1]][1])) if k + 1 < len(tl) else ""
-        data = (ws, starts, rects, t_next, starts[0] + 1e-3, key[0], nxt)
-        # el bloque anterior queda detrás, como un fantasma (de otra canción, no)
-        self.nyc_prev = self.nyc_cache[2] if self.nyc_cache and self.nyc_cache[1] is self.lines else None
-        self.nyc_cache = (key, self.lines, data)
-        self.nyc_plates = {}
-        keep = set(ws).union(self.nyc_prev[0] if self.nyc_prev else ())  # el bloque anterior sigue detrás
-        for x in [x for x in self.nyc_words if x[0] not in keep]:
-            del self.nyc_words[x]
-        return data
-
-    def _nyc_plate(self, rects, n):
-        """Una sola placa negra para las n primeras palabras (unión de rectángulos redondeados), en unidades."""
-        if n not in self.nyc_plates:
-            path = QPainterPath()
-            for r in rects[:n]:
-                q = QPainterPath()
-                q.addRoundedRect(QRectF(r[0], r[1], r[2], r[3]).adjusted(-NYC_PAD, -NYC_PAD, NYC_PAD, NYC_PAD),
-                                 NYC_RADIUS, NYC_RADIUS)
-                path = path.united(q)
-            self.nyc_plates[n] = path.simplified()
-        return self.nyc_plates[n]
-
-    def _nyc_skyline(self, w, h):
-        """Silueta de rascacielos (una vez por tamaño) y sus ventanas: [(x, y, ancho, alto)]."""
-        if self.nyc_sky is None or self.nyc_sky[0] != (w, h):
-            rnd = random.Random(11)
-            top0 = int(0.45 * h)  # solo la franja de abajo: menos memoria y menos píxeles por fotograma
-            pm = QPixmap(w, h - top0)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            band = NYC_BAND * h
-            x, wins = 0.0, []
-            while x < w:
-                bw = rnd.uniform(0.04, 0.11) * w
-                bh = rnd.uniform(0.10, 0.30) * h * (1.4 if rnd.random() < 0.12 else 1.0)  # alguna torre
-                top = h - band - bh
-                q.fillRect(QRectF(x, top - top0, bw - 2, bh), QColor(3, 3, 4))
-                if bh > 0.24 * h:  # aguja
-                    q.fillRect(QRectF(x + bw / 2 - 2, top - top0 - 0.05 * h, 3, 0.05 * h), QColor(3, 3, 4))
-                ww, wh = max(3.0, 0.006 * w), max(4.0, 0.009 * h)
-                cols, rows = int((bw - 8) / (ww * 2.2)), int((bh - 8) / (wh * 2.2))
-                for cx in range(cols):
-                    for cy in range(rows):
-                        wins.append((x + 6 + cx * ww * 2.2, top + 6 + cy * wh * 2.2, ww, wh))
-                x += bw
-            q.end()
-            self.nyc_sky = ((w, h), pm, wins, top0)
-        return self.nyc_sky
-
-    def _nyc_bg(self, p, w, h, now, pos, cam):
-        """Asfalto, portada en blanco y negro o plano de Manhattan; vivos con la música."""
-        light = self.quality.light
-        if self.nyc_bg == "city":
-            p.fillRect(self.rect(), QColor(24, 24, 26))
-            p.save()
-            p.translate(w / 2, h / 2)
-            p.rotate(29)  # la cuadrícula de Manhattan va girada unos 29°
-            k = h / 1080
-            av, st = 300 * k, 64 * k  # avenidas y calles
-            ox = 0.0 if light else -(cam[0] * cam[2] * 0.5) % av  # paralaje: la mitad que el texto
-            oy = 0.0 if light else -(cam[1] * cam[2] * 0.5) % st
-            reach = math.hypot(w, h) / 2 + av
-            p.setPen(QPen(QColor(255, 255, 255, 8), 1))
-            for i in range(-int(reach / st) - 2, int(reach / st) + 3):
-                p.drawLine(QPointF(-reach, i * st + oy), QPointF(reach, i * st + oy))
-            p.setPen(QPen(QColor(255, 255, 255, 20), 2))
-            n_av = int(reach / av) + 2
-            for i in range(-n_av, n_av + 1):
-                p.drawLine(QPointF(i * av + ox, -reach), QPointF(i * av + ox, reach))
-            # luces de coches por las avenidas: blancas en un sentido, rojas en el otro (se paran con la pausa)
-            p.setPen(Qt.NoPen)
-            for c in range(8 if light else 24):
-                lane = (c * 7919) % (2 * n_av + 1) - n_av
-                down = c % 2 == 0
-                y = ((pos * (90 + c % 5 * 25) * k + c * 977) % (2 * reach)) - reach
-                y = y if down else -y
-                p.setBrush(QColor(255, 244, 220, 200) if down else QColor(255, 60, 50, 200))
-                x = lane * av + ox + (-4 if down else 4) * k
-                p.drawEllipse(QPointF(x - 3 * k, y), 2.2 * k, 2.2 * k)
-                p.drawEllipse(QPointF(x + 3 * k, y), 2.2 * k, 2.2 * k)
-                p.setBrush(QColor(255, 244, 220, 40) if down else QColor(255, 60, 50, 40))
-                p.drawRect(QRectF(x - 5 * k, y - (30 * k if down else 0), 10 * k, 30 * k))  # estela
-            p.restore()
-        else:
-            if self.nyc_bg == "cover" and self.backdrop.tex is not None:
-                img = self.backdrop.tex[0]
-                if self.gray[0] is not img:
-                    self.gray = (img, img.convertToFormat(QImage.Format_Grayscale8))
-                x, y, cw, ch = backdrop.cover_rect(w / max(1, h), 1.15)
-                g = self.gray[1]
-                p.drawImage(QRectF(0, 0, w, h), g, QRectF(x * g.width(), y * g.height(), cw * g.width(), ch * g.height()))
-                p.fillRect(self.rect(), QColor(0, 0, 0, 160))  # oscurecida: las placas negras siguen mandando
-            # rascacielos al fondo: con cada golpe se encienden dos ventanas y se apagan en 1,5 s
-            _, sky, wins, top0 = self._nyc_skyline(w, h)
-            lit = self.nyc_bg == "cover" and self.backdrop.tex is not None  # sobre portada no se hornea
-            if lit:
-                p.drawPixmap(0, top0, sky)
-            else:  # asfalto y silueta no cambian: una sola imagen opaca por tamaño
-                dpr = p.device().devicePixelRatioF()
-                if self.nyc_flat is None or self.nyc_flat[0] != (w, h, dpr):
-                    flat = QPixmap(round(w * dpr), round(h * dpr))
-                    flat.setDevicePixelRatio(dpr)
-                    q = QPainter(flat)
-                    q.setRenderHint(QPainter.Antialiasing)  # las ventanas caen en píxeles fraccionarios
-                    grad = QLinearGradient(0, 0, 0, h)
-                    grad.setColorAt(0, QColor(40, 40, 43))  # gris asfalto: las placas negras se recortan encima
-                    grad.setColorAt(1, QColor(20, 20, 22))
-                    q.fillRect(QRectF(0, 0, w, h), grad)
-                    q.drawPixmap(0, top0, sky)
-                    for i, wn in enumerate(wins[::23]):  # unas pocas siempre encendidas
-                        q.fillRect(QRectF(*wn), QColor(255, 214, 120, 28 + (i * 37) % 30))
-                    q.end()
-                    self.nyc_flat = ((w, h, dpr), flat)
-                p.drawPixmap(0, 0, self.nyc_flat[1])
-            if wins:
-                if lit:
-                    for i, wn in enumerate(wins[::23]):
-                        p.fillRect(QRectF(*wn), QColor(255, 214, 120, 28 + (i * 37) % 30))
-                for t in self.beats:
-                    age = now - t
-                    if 0 <= age < 1.5:
-                        for j in (0, 1):
-                            wn = wins[(int(t * 1000) * 2654435761 + j * 40503) % len(wins)]
-                            p.fillRect(QRectF(*wn), QColor(255, 214, 120, round(220 * (1 - age / 1.5))))
+    # --- Nueva York (pintura en nyc_view.py) ---
+    def _nyc_word(self, text, px):
+        """Palabra de Nueva York horneada (pixmap): la usa el test de tildes."""
+        return nyc_view.word_pm(self, vistas.state(self, "nyc"), text, px, force=True)[0]
 
     def _nyc_box(self, r):
         """Donde pintar una imagen de _nyc_word para que las letras caigan en r (las tildes sobresalen)."""
-        extra = r.height() * self.nyc_head
-        return r.adjusted(0, -extra, 0, extra)
-
-    def _nyc_word(self, text, px):
-        """Palabra blanca sin sombra en caché (se apaga a gris con opacidad, no con otra imagen)."""
-        font = self._font(px, True, "heavy")
-        fm = QFontMetricsF(font)
-        px = min(px, px * 1.5 * self.width() / max(1.0, fm.horizontalAdvance(text)))  # 4K o título largo: memoria acotada
-        key = (text, round(px))
-        pm = self.nyc_words.get(key)
-        if pm is None:
-            font = self._font(px, True, "heavy")
-            fm = QFontMetricsF(font)
-            dpr = self.devicePixelRatioF()
-            top = self._head(fm)
-            self.nyc_head = top / fm.height()
-            pm = QPixmap(math.ceil(fm.horizontalAdvance(text) * dpr) + 2, math.ceil((fm.height() + 2 * top) * dpr) + 2)
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.TextAntialiasing)
-            q.setFont(font)
-            q.setPen(QColor(255, 255, 255))
-            q.drawText(QPointF(0, top + fm.ascent()), text)
-            q.end()
-            self.nyc_words[key] = pm
-        return pm
-
-    def _nyc(self, p, now, w, h):
-        """Nueva York: carteles de palabras en una placa negra; la cámara vive con la línea y la atraviesa al acabar."""
-        snap = self.snap
-        if not snap or snap["ad"]:
-            self._nyc_bg(p, w, h, now, 0.0, (0, 0, 1))
-            return self._message(p, "Pon música en tu reproductor ♪" if not snap else "Anuncio · la música vuelve enseguida",
-                                 rgb=(255, 255, 255))
-        pos, light = self.position(), self.quality.light
-        ref = 0.3 * h  # tamaño al que se dibuja cada palabra (luego se escala con la cámara)
-        fm = QFontMetricsF(self._font(ref, True, "heavy"))
-        ws, starts, rects, t_next, line_start, line, nxt = self._nyc_line(pos, fm)
-        view = h * (1 - NYC_BAND)  # la cámara encuadra por encima de la banda de estación
-        top = nyc.hero([nyc.paren(x) for x in ws])
-        cx, cy, sc, others = nyc.camera(pos, starts, rects, t_next, w, view, top)
-        end = t_next if t_next is not None else line_start + 4.0
-        # acercamiento lento que vuelve a 1 al acabar la línea (el paso a la siguiente empieza sin salto)
-        sc *= 1 + 0.04 * math.sin(math.pi * min(1.0, max(0.0, (pos - line_start) / max(0.1, end - line_start))))
-        if not light:
-            cx += math.sin(pos * 0.23) * 0.006 * w / sc  # deriva
-        m = nyc.dive(pos, line_start, t_next)
-        sc *= m
-        self._nyc_bg(p, w, h, now, pos, (cx, cy, sc))
-        k = max(0, bisect.bisect_right(starts, pos) - 1)
-        accent = QColor(*nyc.mta(self.rgb))
-        if not light:
-            self._nyc_rain(p, w, h, pos)
-            self._nyc_ghost(p, w, view, ref)
-        d = now - self.drop_t  # drop: temblor que se apaga en 0,3 s
-        shake = (6 * (1 - d / 0.3) * math.sin(d * 90), 6 * (1 - d / 0.3) * math.cos(d * 77)) if 0 <= d < 0.3 and not light else (0, 0)
-        chorus = line is not None and layout.stanza_of(self.groups, line) in self.chorus
-        p.save()
-        p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
-        p.translate(w / 2 + shake[0], view / 2 + shake[1])
-        if not light:
-            p.rotate(0.8 * math.sin(pos * 0.17))  # leve balanceo de cámara
-        p.scale(sc, sc)
-        p.translate(-cx, -cy)
-        plate = QColor(5, 5, 5)
-        # la placa: las ya puestas juntas, y la que entra como un sello desde el lado por donde se engancha
-        if k > 0:
-            p.setOpacity(others)
-            p.fillPath(self._nyc_plate(rects, k), plate)
-        r = rects[k]
-        tw = pos - starts[k]
-        # la que entra se estampa: cae de 1,35 a 1 en 0,14 s (out_cubic) y aparece en 40 ms
-        st = min(1.0, max(0.0, tw / 0.14)) if k else 1.0
-        stamp, appear = 1 + 0.35 * (1 - st) ** 3, (min(1.0, max(0.0, tw / 0.04)) if k else 1.0)
-        box = QRectF(r[0], r[1], r[2], r[3]).adjusted(-NYC_PAD, -NYC_PAD, NYC_PAD, NYC_PAD)
-        beat = (1.0 if light else 1 + 0.02 * effects.env(now - self.beat_t, 0.04, 0.18)) * stamp
-        p.setOpacity(appear)
-        p.save()
-        p.translate(box.center())
-        p.scale(beat, beat)
-        p.translate(-box.center())
-        path = QPainterPath()
-        path.addRoundedRect(box, NYC_RADIUS, NYC_RADIUS)
-        p.fillPath(path, plate)
-        p.restore()
-        if chorus and d >= 0.29:  # estribillo: borde de neón del color de la línea de metro (se enciende parpadeando)
-            flick = (1, 0, 1, 0, 1, 1)[min(5, int(max(0.0, pos - line_start) / 0.22 * 6))]
-            if flick:
-                outline = self._nyc_plate(rects, k + 1)
-                if not light:
-                    glow = QColor(accent)
-                    glow.setAlpha(60)
-                    p.strokePath(outline, QPen(glow, 0.12))
-                p.strokePath(outline, QPen(accent, 0.03))
-        open_t = pos - line_start  # al abrir el bloque, líneas finas que encuadran las palabras (títulos de Saul Bass)
-        if not light and 0 <= open_t < 0.9:
-            reach = min(1.0, open_t / 0.3) * 40
-            fade = 1 - max(0.0, (open_t - 0.5) / 0.4)
-            p.setOpacity(0.35 * fade)
-            p.setPen(QPen(QColor(255, 255, 255), 1.0 / sc))
-            for r in rects[:k + 1]:
-                for x in (r[0] - NYC_PAD, r[0] + r[2] + NYC_PAD):
-                    p.drawLine(QPointF(x, r[1] - reach), QPointF(x, r[1] + r[3] + reach))
-                for y in (r[1] - NYC_PAD, r[1] + r[3] + NYC_PAD):
-                    p.drawLine(QPointF(r[0] - reach, y), QPointF(r[0] + r[2] + reach, y))
-            p.setOpacity(1.0)
-        # palabras: las cantadas al 55 %, la que suena se rellena de gris a blanco (karaoke) y entra deslizando
-        intro = line is None and pos < 2.5 and not light  # antes de la primera línea: título de cine
-        for i in range(k + 1):
-            r = rects[i]
-            if intro and i == 0:
-                self._nyc_title(p, r, ws[0], pos)
-                continue
-            pm = self._nyc_word(ws[i], ref)
-            t = pos - starts[i]
-            dur = (starts[i + 1] if i + 1 < len(starts) else end) - starts[i]
-            p.save()
-            box = QRectF(r[0], r[1], r[2], r[3])
-            if i == k:
-                p.translate(box.center())
-                p.scale(beat, beat)
-                p.translate(-box.center())
-            if r[4]:
-                p.translate(box.center())
-                p.rotate(-90)  # vertical, leyendo hacia arriba
-                box = QRectF(-box.height() / 2, -box.width() / 2, box.height(), box.width())
-            box = self._nyc_box(box)
-            alpha = (1.0 if i == top else others) * (appear if i == k else 1.0)
-            alpha *= max(0.0, 1 - (m - 1) / 1.5)  # al atravesar la placa se entra en negro (~0,13 s), no en letras blancas: sin destellos
-            if i < k:
-                p.setOpacity(0.55 * alpha)
-                p.drawPixmap(box, pm, QRectF(pm.rect()))
-            else:
-                if self.bloom_k:  # la que suena, con la luz de la portada sobre la placa negra
-                    self.finish.draw_bloom(p, pm, box, tuple(self.rgb), 0.8 * alpha * self.bloom_k)
-                p.setOpacity(0.55 * alpha)
-                p.drawPixmap(box, pm, QRectF(pm.rect()))
-                fill = 1.0 if i == 0 or dur <= 0 else min(1.0, max(0.0, t / dur))
-                if fill > 0:
-                    p.setOpacity(alpha)
-                    src = QRectF(pm.rect())
-                    p.drawPixmap(QRectF(box.x(), box.y(), box.width() * fill, box.height()), pm,
-                                 QRectF(0, 0, src.width() * fill, src.height()))
-            p.restore()
-        p.restore()
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        if m > 3:  # dentro de la placa: negro (también tapa el cambio de bloque)
-            p.fillRect(self.rect(), QColor(0, 0, 0, round(255 * min(1.0, (m - 3) / 4))))
-        self._nyc_station(p, w, h, snap, accent, nxt)
-        if not self.lines and self.status:
-            self._message(p, self.status, y=0.80, alpha=0.5, size=0.022 * h, rgb=(255, 255, 255))
-        if 0 <= d < 0.29:  # drop: la pantalla se invierte un instante
-            # fotosensibilidad: como mucho un 30 % (Ligera 20 %) y 0,1 s de subida, no un destello a pantalla completa
-            a = min(1.0, d / 0.1) if d < 0.15 else max(0.0, 1 - (d - 0.15) / 0.14)
-            p.save()
-            p.setCompositionMode(QPainter.CompositionMode_Difference)
-            p.fillRect(self.rect(), QColor(255, 255, 255, round(255 * a * (0.2 if light else 0.3))))
-            p.restore()
-
-    def _nyc_rain(self, p, w, h, pos):
-        """Lluvia fina a 29° (la cuadrícula de Manhattan) cuando la canción va tranquila; sale de la posición."""
-        if self.mood != "calm":
-            return
-        p.setPen(QPen(QColor(255, 255, 255, 22), 1))
-        rnd = self._rand(2929, 100)
-        dx, dy = math.sin(math.radians(29)), math.cos(math.radians(29))
-        for i in range(50):
-            ln = (0.03 + 0.04 * rnd[i]) * h
-            y = ((pos * (0.9 + 0.5 * rnd[50 + i]) * h + rnd[i] * h * 3) % (h + ln)) - ln
-            x = rnd[50 + i] * (w + 0.6 * h) - 0.6 * h + y * dx / dy  # cae en la dirección en que está inclinada
-            p.drawLine(QPointF(x, y), QPointF(x + ln * dx, y + ln * dy))
-
-    def _nyc_ghost(self, p, w, view, ref):
-        """El bloque anterior detrás, enorme y casi transparente (profundidad sin coste de desenfoque)."""
-        prev = self.nyc_prev
-        if not prev:
-            return
-        ws, _, rects = prev[:3]
-        dpr = p.device().devicePixelRatioF()
-        key = (w, view, dpr)
-        if self.nyc_ghost_pm is None or self.nyc_ghost_pm[0] != key or self.nyc_ghost_pm[1] is not prev:
-            # no se mueve en todo el bloque: se escala una vez, a píxeles de pantalla, y luego solo se vuelca
-            pm = QPixmap(round(w * dpr), math.ceil(view * dpr))  # debajo de view lo tapa la banda de estación
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            cx, cy, sc = nyc.frame(rects, w, view)
-            q.translate(w / 2, view / 2)
-            q.scale(sc * 1.6, sc * 1.6)
-            q.translate(-cx, -cy)
-            q.setOpacity(0.05)
-            for word, r in zip(ws, rects):
-                img = self._nyc_word(word, ref)
-                box = QRectF(r[0], r[1], r[2], r[3])
-                if r[4]:
-                    q.save()
-                    q.translate(box.center())
-                    q.rotate(-90)
-                    q.drawPixmap(self._nyc_box(QRectF(-r[3] / 2, -r[2] / 2, r[3], r[2])), img, QRectF(img.rect()))
-                    q.restore()
-                else:
-                    q.drawPixmap(self._nyc_box(box), img, QRectF(img.rect()))
-            q.end()
-            self.nyc_ghost_pm = (key, prev, pm)
-        p.drawPixmap(0, 0, self.nyc_ghost_pm[2])
-
-    def _nyc_title(self, p, r, text, pos):
-        """Título de entrada: las letras empiezan separadas y se juntan en 2 s (como en los créditos de cine)."""
-        e = 1 - (1 - min(1.0, pos / 2.0)) ** 4
-        font = QFont(self._font(100, True, "heavy"))
-        font.setLetterSpacing(QFont.PercentageSpacing, 100 + 60 * (1 - e))
-        fm = QFontMetricsF(font)
-        p.save()
-        p.translate(r[0] + r[2] / 2, r[1] + r[3] / 2)
-        k = r[3] / fm.height()
-        p.scale(k, k)
-        p.setFont(font)
-        p.setPen(QColor(255, 255, 255))
-        p.setOpacity(min(1.0, pos / 0.4))
-        tw = fm.horizontalAdvance(text)
-        p.drawText(QPointF(-tw / 2, fm.ascent() - fm.height() / 2), text)
-        p.restore()
-
-    def _nyc_station(self, p, w, h, snap, accent, nxt):
-        """Banda de estación de metro abajo: filete blanco, círculo de línea con la inicial, título y el verso siguiente."""
-        y = h - NYC_BAND * h
-        p.fillRect(QRectF(0, y, w, NYC_BAND * h), QColor(0, 0, 0))
-        band = NYC_STRIP * h
-        p.fillRect(QRectF(0, y + 0.12 * band, w, max(2.0, 0.035 * band)), QColor(255, 255, 255))
-        d = 0.5 * band
-        c = QPointF(0.03 * h + d / 2, y + 0.58 * band)
-        p.setPen(Qt.NoPen)
-        p.setBrush(accent)
-        p.drawEllipse(c, d / 2, d / 2)
-        dark = accent.lightnessF() > 0.6  # amarillo: inicial en negro, como en el metro
-        p.setPen(QColor(0, 0, 0) if dark else QColor(255, 255, 255))
-        p.setFont(self._font(0.6 * d, True, "heavy"))
-        p.drawText(QRectF(c.x() - d / 2, c.y() - d / 2, d, d), Qt.AlignCenter, (snap["artist"] or "?")[:1].upper())
-        font = self._font(0.36 * band, True)
-        fm = QFontMetricsF(font)
-        tx = c.x() + d / 2 + 0.4 * d
-        title = fm.elidedText(snap["title"].upper(), Qt.ElideRight, 0.4 * w)
-        p.setPen(QColor(255, 255, 255))
-        p.setFont(font)
-        p.drawText(QRectF(tx, y + 0.2 * band, 0.42 * w, 0.76 * band), Qt.AlignVCenter | Qt.AlignLeft, title)
-        if nxt:
-            small = self._font(0.26 * band, False)
-            fs = QFontMetricsF(small)
-            label = fs.elidedText(f"SIGUIENTE  ·  {nxt.upper()}", Qt.ElideRight, 0.44 * w)
-            p.setPen(QColor(255, 255, 255, 150))
-            p.setFont(small)
-            p.drawText(QRectF(w - 0.03 * h - 0.46 * w, y + 0.2 * band, 0.46 * w, 0.76 * band),
-                       Qt.AlignVCenter | Qt.AlignRight, label)
+        head = vistas.state(self, "nyc").get("head", 0.22)
+        return nyc_view.box(r, 0.0, head)
 
     def _pulse_color(self, now):
         """Fondo de Latido: el color de la portada, intenso y oscuro para que se lea el blanco; se aclara con el golpe."""
@@ -2119,184 +1709,8 @@ class LyricsWindow(QWidget):
         p.setOpacity(1.0)
 
     def _neon_pm(self, text, px, rgb):
-        """Palabra de Neón sin sombra, en caché: el tubo (color) y su núcleo (casi blanco) son dos imágenes."""
-        key = (text, round(px), rgb, self.devicePixelRatioF())
-        pm = self.neon_pms.get(key)
-        if pm is None:
-            font = self._font(px, False, "neon")
-            fm = QFontMetricsF(font)
-            pad, dpr = 4, key[3]
-            top = pad + self._head(fm)
-            pm = QPixmap(round((fm.horizontalAdvance(text) + 2 * pad) * dpr), round((fm.height() + 2 * top) * dpr))
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.TextAntialiasing)
-            q.setFont(font)
-            q.setPen(QColor(*rgb))
-            q.drawText(QPointF(pad, top + fm.ascent()), text)
-            q.end()
-            if len(self.neon_pms) > 150:
-                self.neon_pms.clear()
-            self.neon_pms[key] = pm
-        return pm
-
-    def _neon_bg(self, p, now, w, h):
-        """Neón: pared casi negra teñida de la portada, niebla de luz tras el letrero y suelo mojado. En caché."""
-        tube = neon.tube(tuple(self.rgb))
-        dpr = self.devicePixelRatioF()
-        key = (w, h, tube, self.reserved, self.quality.light, dpr)
-        if not self.neon_bg or self.neon_bg[0] != key:  # todo es fijo: se pinta una vez y se vuelca sin escalar
-            pm = QPixmap(round(w * dpr), round(h * dpr))
-            pm.setDevicePixelRatio(dpr)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.SmoothPixmapTransform)
-            q.fillRect(QRectF(0, 0, w, h), QColor(*color.mix(tube, (0, 0, 0), 0.94)))
-            hy = neon.HORIZON * h
-            if not self.quality.light:  # niebla de luz tras el letrero
-                halo = self._halo(tube)
-                cx = (w - self.reserved) / 2
-                q.setOpacity(0.2)
-                q.drawPixmap(QRectF(cx - 0.55 * w, hy - 0.62 * h, 1.1 * w, 0.9 * h), halo, QRectF(halo.rect()))
-                q.setOpacity(1.0)
-            floor = QLinearGradient(0, hy, 0, h)  # el suelo: un brillo junto al horizonte que se pierde hacia delante
-            floor.setColorAt(0, QColor(*tube, 26))
-            floor.setColorAt(0.5, QColor(0, 0, 0, 90))
-            floor.setColorAt(1, QColor(0, 0, 0, 150))
-            q.fillRect(QRectF(0, hy, w, h - hy), floor)
-            q.fillRect(QRectF(0, hy, w, 1), QColor(*tube, 64))
-            q.end()
-            self.neon_bg = (key, pm)
-        p.drawPixmap(0, 0, self.neon_bg[1])
-
-    def _neon(self, p, pos, now, w, h, gap, hero):
-        """Neón: la línea que suena, centrada sobre el horizonte; cada palabra se enciende al cantarse y se refleja."""
-        idx = self.line_index(pos)
-        words = [x.upper() for x in lyrics.words(self.lines[idx][1])] if idx >= 0 else []
-        line = self.model[idx] if 0 <= idx < len(self.model) else None
-        tube = neon.tube(self._voice(line["agent"]) if line else tuple(self.rgb))
-        if gap or not words:
-            if not hero:
-                self._message(p, "♪", rgb=tube)
-            return
-        if layout.stanza_of(self.groups, idx) in self.chorus:  # estribillo: segundo color
-            tube = neon.accent(tube)
-        core = color.mix(WHITE, tube, 0.15)
-        light = self.quality.light
-        start = self.lines[idx][0]
-        end = self.lines[idx + 1][0] if idx + 1 < len(self.lines) else start + 6
-        times = lyrics.word_times(self.lines, idx)
-        bgs = [x[3] for x in line["words"]] if line and len(line["words"]) == len(words) else [False] * len(words)
-        avail = w - self.reserved
-        fit = ("neon", idx, w, h, self.reserved)
-        px = self.kin.get(fit) or neon.SIZE * h
-        for _ in range(8):  # como mucho 2 filas: si no caben, letra más pequeña (se calcula una vez por línea)
-            pms = [self._neon_pm(x, px, tube) for x in words]
-            dpr = pms[0].devicePixelRatio()
-            widths = [pm.width() / dpr - 8 for pm in pms]  # sin el margen de 4 px de cada lado
-            space = 0.30 * px
-            rows = kinetic.wrap(widths, space, 0.84 * avail)
-            # hasta 5 palabras, en una fila (no deja «(OH)» sola abajo); más, como mucho 2
-            if fit in self.kin or (len(rows) <= (1 if len(words) <= 5 else 2) and max(widths) <= 0.84 * avail) \
-                    or px < 0.06 * h:
-                break
-            px *= 0.85
-        self.kin[fit] = px
-        lh, hy = 1.12 * px, neon.HORIZON * h
-        top = hy - 0.05 * h - lh * len(rows)
-        beat = 0.0 if light else effects.env(now - self.beat_t, 0.04, 0.22)
-        dk = neon.drop(now - self.drop_t)
-        st = self.kin.get("neon_st")
-        if st is None:  # tartamudeos de toda la canción, de una vez: el límite vale también entre líneas
-            st, last = [], None
-            for j in range(len(self.lines)):
-                ts = lyrics.word_times(self.lines, j) if lyrics.words(self.lines[j][1]) else []
-                st.append(neon.stutters(ts, last))
-                last = next((t for t, on in zip(reversed(ts), reversed(st[-1])) if on), last)
-            self.kin["neon_st"] = st
-        stut = st[idx] if len(st[idx]) == len(times) else neon.stutters(times)
-        seed = zlib.crc32(f"{self.snap['title']}|{idx}".encode())
-        draws = []  # (palabra, rectángulo, encendido del tubo, encendido del halo, entrada, calor)
-        for r, row in enumerate(rows):
-            x = (avail - sum(widths[i] for i in row) - space * (len(row) - 1)) / 2
-            for i in row:
-                we = times[i + 1] if i + 1 < len(times) else end
-                tw, dur = pos - times[i], min(max(0.0, we - times[i]), 1.5)
-                b, bh = (neon.brightness(t, dur, seed + i, stut[i]) * dk for t in (tw, tw - 0.03))
-                if 0 <= tw < dur:  # ni en el apagón del drop baja del mínimo la palabra que suena
-                    b = max(neon.FLOOR, b)
-                lit, lit_h = (max(0.0, v - neon.OFF) / (1 - neon.OFF) for v in (b, bh))
-                if bgs[i]:  # coros: a media luz
-                    lit, lit_h = 0.6 * lit, 0.5 * lit_h
-                ph = pms[i].height() / dpr
-                enter = min(1.0, max(0.0, (pos - start - 0.03 * i) / kinetic.LINE_IN))  # tubos apagados, escalonados
-                draws.append((i, QRectF(x - 4, top + r * lh + (lh - ph) / 2, widths[i] + 8, ph), lit, lit_h, enter,
-                              neon.warm(tw) if stut[i] else 0.0))
-                x += widths[i] + space
-        self.neon_rects = [d[1] for d in draws]
-        whites = {i: self._neon_pm(words[i], px, core) for i, _, lit, *_ in draws if lit > 0.02}
-        if not light and h - hy > 8:  # reflejo: el letrero volteado en un lienzo a 1/4, por franjas que ondulan
-            rh = int(min(h - hy, 0.30 * h))
-            size = QSize(max(1, w // 2), rh)  # mitad de ancho; el alto entero: las franjas se copian sin escalar
-            if self.neon_refl is None or self.neon_refl.size() != size:
-                self.neon_refl = QPixmap(size)
-            refl = self.neon_refl
-            refl.fill(Qt.transparent)
-            q = QPainter(refl)
-            q.setRenderHint(QPainter.SmoothPixmapTransform)
-            q.scale(size.width() / w, 1)
-            q.scale(1, -1.15)  # espejo bajo el horizonte, algo estirado
-            q.translate(0, -hy)
-            for i, rect, lit, *_ in draws:
-                if i in whites:
-                    self.finish.draw_bloom(q, pms[i], rect, tube, 1.5 * lit)
-                    q.setOpacity(min(1.0, lit) * 0.8)
-                    q.drawPixmap(rect, whites[i], QRectF(whites[i].rect()))
-                    q.setOpacity(1.0)
-            q.resetTransform()
-            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)  # se pierde hacia delante
-            fade = QLinearGradient(0, 0, 0, size.height())
-            fade.setColorAt(0, QColor(0, 0, 0, 255))
-            fade.setColorAt(1, QColor(0, 0, 0, 0))
-            q.fillRect(refl.rect(), fade)
-            q.end()
-            p.setOpacity(0.5)
-            for y in range(0, rh, 6):  # franjas de 6 px
-                dx = neon.ripple(y, pos, now - self.beat_t) * (0.3 + 0.7 * y / rh)  # más agitado cuanto más lejos
-                p.drawPixmap(QRectF(dx, hy + y, w, 6), refl, QRectF(0, y, size.width(), 6))
-            p.setOpacity(1.0)
-        for i, rect, _, lit_h, _, hot in draws:  # halos: corto e intenso; en Alta, además uno largo y suave
-            g = lit_h ** 1.5 * (1 + 0.25 * beat)  # una palabra ya cantada pierde halo antes que tubo
-            if g > 0.01:
-                if hot > 0.01 and not light and i in whites:  # tubo recién encendido: el halo sale blanco caliente
-                    self.finish.draw_bloom(p, whites[i], rect, core, 1.1 * g * hot, 1 + 0.08 * beat)
-                    g *= 1 - 0.6 * hot
-                self.finish.draw_bloom(p, pms[i], rect, tube, 1.8 * g, 1 + 0.08 * beat)
-                if not light and lit_h > 0.7:  # el largo, solo en la que suena (es el dibujo más caro)
-                    self.finish.draw_bloom(p, pms[i], rect, tube, 0.7 * g, 1.8 * (1 + 0.08 * beat))
-        for i, rect, lit, _, enter, _ in draws:  # tubos: el color (tenue si está apagado) y encima el núcleo casi blanco
-            off = neon.OFF * enter
-            p.setOpacity(off + (1 - off) * min(1.0, 2 * lit))  # el color sube enseguida; el blanco, solo a plena luz
-            p.drawPixmap(rect, pms[i], QRectF(pms[i].rect()))
-            if i in whites:
-                p.setOpacity(min(1.0, lit) ** 2)
-                p.drawPixmap(rect, whites[i], QRectF(whites[i].rect()))
-        prev = " ".join(lyrics.words(self.lines[idx - 1][1])).upper() if idx > 0 else ""
-        if prev:  # la línea anterior: FLIP en 0,25 s (out_cubic) de su fila a arriba, de 1 a 0,42, y se apaga con un parpadeo
-            pl = self.model[idx - 1] if idx - 1 < len(self.model) else None
-            ptube = neon.tube(self._voice(pl["agent"]) if pl else tuple(self.rgb))  # el color de su propia voz
-            if layout.stanza_of(self.groups, idx - 1) in self.chorus:
-                ptube = neon.accent(ptube)
-            pm = self._neon_pm(prev, px, ptube)  # a tamaño completo: al encoger, nítida
-            pw, ph = pm.width() / dpr, pm.height() / dpr
-            f0 = min(1.0, 0.84 * avail / pw)
-            f1 = min(0.42, f0)
-            k = _out_cubic(min(1.0, max(0.0, (pos - start) / 0.25)))
-            f = f0 + (f1 - f0) * k
-            y = top - ph * f - 0.12 * px  # sale ya por encima de la fila nueva: nunca la pisa
-            p.setOpacity(min(1.0, 2.7 * neon.prev_line(pos - start)) * min(1.0, dk))  # ~2,5:1 de contraste al final
-            p.drawPixmap(QRectF((avail - pw * f) / 2, y, pw * f, ph * f), pm, QRectF(pm.rect()))
-        p.setOpacity(1.0)
+        """Tubo de color de una palabra de Neón (pintura en neon_view.py): lo usa el test de tildes."""
+        return neon_view.word_pms(self, vistas.state(self, "neon"), text, px, tuple(rgb), force=True)[1]
 
     def _start_transition(self, k, now):
         """Elige estilo y variación para el cambio de estrofa; la vieja guarda su estado real en pantalla."""

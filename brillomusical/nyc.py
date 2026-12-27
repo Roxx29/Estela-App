@@ -5,6 +5,7 @@ zoom a la última palabra, que es la primera del bloque siguiente. Todo sale de 
 canción: pausa y saltos dan siempre el mismo plano. Las medidas van en "unidades" (alto de letra).
 """
 import bisect
+import colorsys
 import math
 import random
 
@@ -158,3 +159,80 @@ def camera(pos, starts, rects, t_next, w, h, top=None):
             cam = _mix(cam, frame(rects[top:top + 1], w, h), 4 * f ** 3 if f < 0.5 else 1 - (-2 * f + 2) ** 3 / 2)
             others = min(1.0, max(0.0, (t_next - pos) / FADE))
     return cam[0], cam[1], cam[2], others
+
+
+# --- graffiti nocturno (nyc_view): color, cruce entre bloques y momento firma; todo función de pos o dt ---
+FALLBACK = (255, 90, 60)  # rojo spray: portada gris, negra o blanca
+SODIUM = (255, 179, 90)  # ventanas y niebla: siempre sodio, aunque la portada sea verde
+TAIL, GAP_LONG = 1.8, 12.0  # instrumental largo o última línea: el bloque se apaga en 1,8 s
+LINK_GAP = 1.0  # tras un hueco de más de 1 s la línea entra sin enlace
+
+
+def tone(rgb):
+    """Acento del spray (contorno, chorretones, nube): L 0,55-0,65 y S ≥ 0,6. Amarillos giran a naranja y
+    verde-amarillos a esmeralda (oscurecerlos da oliva); portada sin color: rojo spray."""
+    h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in rgb))
+    if s < 0.18 or not 0.04 < l < 0.97:
+        h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in FALLBACK))
+    deg = h * 360
+    if 40 <= deg < 70:
+        deg -= 15
+    elif 70 <= deg < 100:
+        deg += 25
+    lo = 0.58 if l < 0.35 else 0.55  # portada oscura: contorno con L ≥ 0,58
+    r, g, b = colorsys.hls_to_rgb((deg % 360) / 360, min(0.65, max(lo, l)), 0.85 if s > 0.85 else max(0.7, s))
+    return round(r * 255), round(g * 255), round(b * 255)
+
+
+def _smooth(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * (3 - 2 * t)
+
+
+def block_alpha(pos, line_start, end, t_next, gap_before=False):
+    """Opacidad del bloque entero (la protagonista incluida): entra en 0,2 s tras un instrumental largo y se
+    apaga en TAIL s después de la última línea o antes de un instrumental de ≥ 12 s."""
+    a = 1.0
+    if gap_before:
+        a = 1 - (1 - max(0.0, min(1.0, (pos - line_start) / 0.2))) ** 5
+    if t_next is None or t_next - end >= GAP_LONG:
+        a *= 1 - _smooth((pos - end - 1.0) / TAIL)
+    return a
+
+
+def gather(dt):
+    """Luz de las ventanas en el drop: recogida (al 40 % en 0,12 s) y vuelta en 0,15 s."""
+    if dt < 0 or dt >= 0.27:
+        return 1.0
+    return 1 - 0.6 * (_smooth(dt / 0.12) if dt < 0.12 else 1 - _smooth((dt - 0.12) / 0.15))
+
+
+def spray(dt):
+    """Nube de spray tras la palabra: (apertura 0..1, opacidad 0..1); estalla a los 0,12 s y se posa en 1,4 s."""
+    if dt < 0.12 or dt >= 1.6:
+        return 0.0, 0.0
+    t = dt - 0.12
+    return 1 - (1 - min(1.0, t / 0.3)) ** 5, min(1.0, t / 0.05) * (1 - _smooth((t - 0.3) / 1.1))
+
+
+def drip(dt, i):
+    """Largo 0..1 del chorretón i (cinco, escalonados 45 ms): bajan con out_cubic en 1,1 s y se quedan."""
+    t = (dt - 0.12 - 0.045 * i) / 1.1
+    return 0.0 if t <= 0 else 1 - (1 - min(1.0, t)) ** 3
+
+
+def drip_alpha(dt):
+    """Los chorretones se secan (se apagan) entre 2,2 y 3 s."""
+    return 0.0 if dt < 0.12 else 1 - _smooth((dt - 2.2) / 0.8)
+
+
+def wave(dt, speed=2500.0):
+    """Radio (px) de la ola de ventanas que se encienden desde el centro: empieza a los 0,40 s (0,4 ms por px)."""
+    return max(0.0, (dt - 0.40) * speed)
+
+
+def hold(dt):
+    """Las ventanas encendidas por el drop se quedan al 35 % y vuelven a la estrofa entre 2,6 y 3,6 s."""
+    return 0.0 if dt < 0.40 else 1 - _smooth((dt - 2.6) / 1.0)
+
+

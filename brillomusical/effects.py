@@ -40,6 +40,61 @@ def env(dt, rise, fall):
     return (1 - (dt - rise) / fall) ** 2
 
 
+# --- curvas comunes de los estilos de letra (docs/animacion.md §1): t en 0..1 salvo spring (segundos) ---
+def clamp(v, lo=0.0, hi=1.0):
+    return max(lo, min(hi, v))
+
+
+def smooth(t):
+    t = clamp(t)
+    return t * t * (3 - 2 * t)
+
+
+def out_cubic(t):
+    return 1 - (1 - clamp(t)) ** 3
+
+
+def out_quint(t):
+    """Entrada fuerte (≈ cubic-bezier(0.23, 1, 0.32, 1)): arranca ya y frena largo."""
+    return 1 - (1 - clamp(t)) ** 5
+
+
+def in_out(t):
+    """De A a B en pantalla (≈ cubic-bezier(0.77, 0, 0.175, 1))."""
+    t = clamp(t)
+    return 8 * t ** 4 if t < 0.5 else 1 - (2 - 2 * t) ** 4 / 2
+
+
+def out_back(t, c=1.2):
+    """Llegada con pasada: c=0,9 → 3 %, 1,0 → 4 %, 1,4 → 7 %, 1,7 → 10 %."""
+    t = clamp(t) - 1
+    return 1 + (c + 1) * t ** 3 + c * t * t
+
+
+def spring(t, r=0.35, z=0.6):
+    """Muelle amortiguado por respuesta r (s) y amortiguación z (<1); t en segundos. z=0,6 pasa 9,5 %, z=0,8 1,5 %."""
+    if t <= 0:
+        return 0.0
+    w, s = 2 * math.pi / r, math.sqrt(1 - z * z)
+    return 1 - math.exp(-z * w * t) * (math.cos(w * s * t) + z / s * math.sin(w * s * t))
+
+
+def bump(t):
+    """Ida y vuelta 0 → 1 → 0."""
+    return math.sin(math.pi * clamp(t))
+
+
+def jit(i, salt=0):
+    """Aleatorio determinista 0..1 por índice."""
+    return (i * 0.6180339 + salt * 0.7548777 + i * salt * 0.5698403) % 1.0  # el término cruzado separa las sales
+
+
+def stagger(i, n, span=0.3):
+    """Retraso del elemento i de n con huecos que se acortan (ola, no metrónomo)."""
+    k = max(0.0, i - 0.35 * jit(i)) if 0 < i < n - 1 else i  # un poco de azar sin romper el orden
+    return span * (1 - (1 - min(1.0, k / max(1, n - 1))) ** 2)
+
+
 def circ(a, b):
     d = abs(a - b) % 1.0
     return min(d, 1 - d)

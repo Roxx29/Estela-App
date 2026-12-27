@@ -678,6 +678,7 @@ class Controller(QObject):
         """Aplica el ambiente a los modos en Automático (borde, fondo, transiciones) con sus límites."""
         state = self.mood.state
         self.window.set_mood(state)
+        self.glow.set_section(state, self.window.shown in self.window.chorus)  # el borde evoluciona con la parte
         if self.mood.pop_drop():  # subida fuerte tras una calma
             log.info("Drop: destello y transición de impacto")
             self.glow.drop()

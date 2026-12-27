@@ -25,6 +25,8 @@ Estela pinta los bordes de tu pantalla con los colores de la portada de lo que s
   - **Marea, Vitral, Pizarra, Origami y Lava**: la letra emerge del agua, enciende un vitral, se escribe con tiza, se despliega en papel o nace de gotas de lava.
   - **Cubos, Fuegos, Marquesina, Arcade y Cómic**: bloques que ruedan, cohetes que estallan sobre cada palabra, un letrero de bombillas, una pantalla de 8 bits y viñetas con onomatopeyas.
   - **Holograma, Tablero, Jardín, Tormenta y Bordado**: letra proyectada en luz, fichas giratorias, palabras que brotan entre flores, rayos sobre cada palabra e hilo que cose la letra.
+  - **Eclipse, Farolillos, Láser, Recortes y Escarcha**: una corona solar detrás de cada palabra, farolillos de papel que se encienden y suben, haces de luz que trazan la letra, recortes de revista pegados con cinta y vaho en el cristal que se desempaña al cantar.
+  - **Cine negro, Prisma, Plano, Túnel y Cromo**: persianas, grano e iris de película, un prisma que abre la luz en colores, un plano técnico con cotas, palabras que llegan desde el fondo de un túnel y letras de metal con reflejo en el suelo.
 - **Acabado común**: en todos los estilos la palabra que suena tiene un resplandor real que late con el golpe, y la imagen lleva grano y viñeta; en Constelación el fondo deriva despacio para dar profundidad. La calidad Ligera quita resplandor, grano y reflejos.
 - **Letras con más fuentes**: LRCLIB más BetterLyrics, BiniLyrics, LrcRed y YouLy+. Si alguna trae la letra palabra a palabra, se usa al empezar la siguiente estrofa, con coros como estrellas pequeñas y dúos con un color por cantante.
 - **Portada de fondo**: difuminada, en movimiento, con efecto Ken Burns o al ritmo. La portada HD sale de iTunes y Deezer.

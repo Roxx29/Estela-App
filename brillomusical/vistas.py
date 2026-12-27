@@ -44,9 +44,13 @@ def blit(p, pm, cx, cy, scale=1.0, alpha=1.0):
 from . import (arcade_view, aurora_view, chalk_view, comic_view, cubes_view, dust_view, fireworks_view,  # noqa: E402
                flap_view, garden_view, glass_view, hologram_view, ink_view, lava_view, marquee_view, origami_view,
                poster_view, stitch_view, storm_view, terminal_view, tide_view, vinyl_view)
+from . import (blueprint_view, chrome_view, eclipse_view, frost_view, lantern_view, laser_view, noir_view,  # noqa: E402
+               prism_view, ransom_view, tunnel_view)
 
 VIEWS.update(terminal=terminal_view, ink=ink_view, vinyl=vinyl_view, aurora=aurora_view, poster=poster_view,
              dust=dust_view, tide=tide_view, glass=glass_view, chalk=chalk_view, origami=origami_view,
              lava=lava_view, cubes=cubes_view, fireworks=fireworks_view, marquee=marquee_view, arcade=arcade_view,
              comic=comic_view, hologram=hologram_view, flap=flap_view, garden=garden_view, storm=storm_view,
-             stitch=stitch_view)
+             stitch=stitch_view, eclipse=eclipse_view, lantern=lantern_view, laser=laser_view, ransom=ransom_view,
+             frost=frost_view, noir=noir_view, prism=prism_view, blueprint=blueprint_view, tunnel=tunnel_view,
+             chrome=chrome_view)
