@@ -670,6 +670,51 @@ def _lyrics(win, st, p, g, h, pos, now, dt, strength, light, dpr):
     _atlas(st, px, terminal.ghost(L["rgb"]), dpr)
 
 
+def _solo(win, st, p, s, h, g, ph, light):
+    """Sin letra: carátula tintada de fósforo con scanlines y un nivel e histograma en caracteres."""
+    avail = g["avail"]
+    side = min(0.32 * h, 0.29 * avail)
+    pm = s.cover(side)
+    tint = st.get("solo_tint")
+    if tint is None or tint[0] != (pm.cacheKey(), ph):
+        t = QPixmap(pm)
+        q = QPainter(t)
+        q.setCompositionMode(QPainter.CompositionMode_Multiply)
+        q.fillRect(QRectF(0, 0, side + 1, side + 1), _c(color.mix(ph, (255, 255, 255), 0.25)))
+        q.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        y = 0.0
+        while y < side:
+            q.fillRect(QRectF(0, y, side + 1, 1.4), QColor(0, 0, 0, 110))
+            y += 4.0
+        q.end()
+        tint = st["solo_tint"] = ((pm.cacheKey(), ph), t)
+    cx, cy, k = 0.78 * avail, 0.30 * h, 1 + 0.02 * s.beat
+    r = QRectF(cx - k * side / 2, cy - k * side / 2, k * side, k * side)
+    p.save()
+    p.setOpacity(s.level)
+    p.fillRect(r.adjusted(-8, -8, 8, 8), _c(terminal.BG))
+    p.setPen(QPen(_c(ph, 150), 1.5))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(r.adjusted(-6, -6, 6, 6))
+    p.drawPixmap(r, tint[1], QRectF(tint[1].rect()))
+    lpx = g["lpx"]
+    font, fm = _font(st, 1.25 * lpx)
+    p.setFont(font)
+    lh, x = fm.height() * 0.9, g["x0"]
+    n = 16 if light else 32
+    on = round(n * s.energy * (0.8 + 0.2 * s.beat))
+    p.setPen(_c(ph, 220))
+    p.drawText(QPointF(x, 0.71 * h), f"nivel [{'#' * on}{'.' * (n - on)}] {round(100 * s.energy):3d}%")
+    rows = 5
+    hs = [max(1, round(v * rows)) for v in s.levels(n)]
+    for j in range(rows):  # de arriba abajo
+        text = "".join(("|| " if v >= rows - j else "   ") for v in hs)
+        p.setPen(_c(terminal.hot(ph) if j == 0 else ph, 230 if j == 0 else 190))
+        p.drawText(QPointF(x, 0.755 * h + j * lh), text)
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, KEY)
     st["baked"] = 0
@@ -753,8 +798,17 @@ def paint(win, p, now, w, h):
         p.setOpacity(dim)
         p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0))
     _bars(win, st, p, w, h, g, A, ph, pos, dt, dpr)
+    s = vistas.solo(win, now)
+    if s:
+        _solo(win, st, p, s, h, g, ph, light)
     if not vistas.status(win, p, ph):
+        p.save()
+        if s:  # la letra deja libre la carátula y el histograma de abajo
+            k = 1 - 0.1 * s.level
+            p.translate(g["x0"] * (1 - k), terminal.Y * h * (1 - k) - 0.16 * h * s.level)
+            p.scale(k, k)
         _lyrics(win, st, p, g, h, pos, now, dt, strength, light, dpr)
+        p.restore()
     fl = terminal.flash(dt) * strength
     if fl:
         p.setOpacity(fl)

@@ -36,35 +36,6 @@ class TestCoverLogic(unittest.TestCase):
         self.assertAlmostEqual(cover.progress(25, 100), 0.25)
 
 
-class TestHero(unittest.TestCase):
-    def test_tamano_limitado(self):
-        x, y, s = cover.hero_geometry(1280, 720, 1000)
-        self.assertAlmostEqual(s, min(0.42 * 720, 0.32 * 1280))
-        self.assertAlmostEqual(x + s / 2, 640)
-        self.assertAlmostEqual(y + s / 2, 0.40 * 720)
-        self.assertAlmostEqual(cover.hero_geometry(1280, 720, 100)[2], 250)  # nunca más de 2,5× la portada real
-
-    def test_origen_por_posicion(self):
-        w, h = 1280, 720
-        g = cover.card_geometry(w, h)
-        x, y, s = cover.origin_rect("card", w, h)
-        self.assertAlmostEqual(x, g["x"] + g["pad"])
-        self.assertAlmostEqual(s, g["a"])
-        self.assertAlmostEqual(cover.origin_rect("center", w, h)[2], 0.55 * h)
-        hx, hy, hs = cover.hero_geometry(w, h, 1000)
-        self.assertAlmostEqual(cover.origin_rect("hidden", w, h, 1000)[2], 0.9 * hs)
-
-    def test_arco(self):
-        a, b = (100, 600, 80), (500, 200, 300)
-        self.assertEqual(cover.arc_lerp(a, b, 0.0, 50), a)
-        self.assertEqual(cover.arc_lerp(b, a, 0.0, 50), b)
-        x, y, s = cover.arc_lerp(a, b, 1.0, 50)
-        self.assertAlmostEqual(x, 500)
-        self.assertAlmostEqual(y, 200)
-        mid = cover.arc_lerp(a, b, 0.5, 50)
-        self.assertLess(mid[1], (600 + 200) / 2)  # sube en arco
-
-
 class TestArtwork(unittest.TestCase):
     results = [
         {"trackName": "Otra canción", "artistName": "Bizarrap", "artworkUrl100": "https://x/a/100x100bb.jpg"},

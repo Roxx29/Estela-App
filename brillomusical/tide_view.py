@@ -756,6 +756,77 @@ def _prebake(st, L, dpr):
             word_pm(st, text, L["px"], kind, rgb, dpr)
 
 
+def _solo(win, st, p, s, w, h, avail, light, c1, c2, now):
+    """Sin letra: la carátula en el sitio de la luna, su reflejo ondulado, anillos al golpe y una ola de señal."""
+    side = min(0.24 * h, 0.24 * avail)
+    pm = s.cover(side)
+    got = st.get("solo_moon")
+    if got is None or got[0] != (pm.cacheKey(), c1):
+        dpr = pm.devicePixelRatio()
+        moon = QPixmap(pm.size())
+        moon.setDevicePixelRatio(dpr)
+        moon.fill(Qt.transparent)
+        q = QPainter(moon)
+        q.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath()
+        path.addEllipse(QRectF(0, 0, side, side))
+        q.setClipPath(path)
+        q.drawPixmap(QRectF(0, 0, side, side), pm, QRectF(pm.rect()))
+        q.end()
+        halo = QPixmap(round(2 * side * dpr), round(2 * side * dpr))
+        halo.setDevicePixelRatio(dpr)
+        halo.fill(Qt.transparent)
+        q = QPainter(halo)
+        g = QRadialGradient(QPointF(side, side), side)
+        g.setColorAt(0.45, QColor(*c1, 120))
+        g.setColorAt(1, QColor(*c1, 0))
+        q.fillRect(QRectF(0, 0, 2 * side, 2 * side), g)
+        q.end()
+        got = st["solo_moon"] = ((pm.cacheKey(), c1), moon, halo)
+    _, moon, halo = got
+    cx, cy, sea = 0.78 * avail, 0.22 * h, tide.SURFACE * h
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.setRenderHint(QPainter.Antialiasing, not light)
+    vistas.blit(p, halo, cx, cy, 1.0, s.level)
+    vistas.blit(p, moon, cx, cy, 1 + 0.02 * s.beat, s.level)
+    p.setBrush(Qt.NoBrush)
+    if not light:  # reflejo en franjas que ondean
+        n, dpr = 18, moon.devicePixelRatio()
+        sh, dh = moon.height() / n, 0.62 * side / n
+        for i in range(n):
+            p.setOpacity(s.level * 0.45 * (1 - i / n))
+            dx = math.sin(s.pos * 2.0 + i * 0.9) * (2 + 0.5 * i)
+            p.drawPixmap(QRectF(cx - side / 2 + dx, sea + 0.02 * h + i * dh, side, dh * 0.75), moon,
+                         QRectF(0, moon.height() - (i + 1) * sh, moon.width(), sh))
+    age = now - win.beat_t
+    if 0 <= age < 1.2:  # anillos en el agua
+        for k in range(1 if light else 2):
+            t = age / 1.2 - 0.18 * k
+            if t > 0:
+                p.setPen(QPen(QColor(*c2), 1.6))
+                p.setOpacity(s.level * 0.7 * (1 - t))
+                p.drawEllipse(QPointF(cx, sea + 0.09 * h), side * (0.3 + 0.9 * t), side * (0.06 + 0.17 * t))
+    n = 32 if light else 64  # la ola: crece con la energía
+    lv = s.levels(n)
+    base = 0.93 * h
+    path = QPainterPath(QPointF(0, base))
+    crest = QPainterPath()
+    for i, v in enumerate(lv):
+        x = avail * i / (n - 1)
+        y = base - (0.012 + 0.13 * v) * h * (0.55 + 0.45 * math.sin(i * 0.55 + s.pos * 2.4))
+        path.lineTo(x, y)
+        crest.lineTo(x, y) if i else crest.moveTo(x, y)
+    path.lineTo(avail, base)
+    path.closeSubpath()
+    p.setOpacity(s.level * 0.4)
+    p.fillPath(path, QColor(*c1))
+    p.setOpacity(s.level * 0.85)
+    p.strokePath(crest, QPen(QColor(*color.mix(c2, (255, 255, 255), 0.45)), 2.4))
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "tide")
     st["baked"] = 0
@@ -801,6 +872,9 @@ def paint(win, p, now, w, h):
     if cur:
         _rings(win, p, now, h, cur[1], cur[0], c1, A, sea, light)
     _wave(win, st, p, now, w, h, D, sea, cam_x, light)
+    s = vistas.solo(win, now)
+    if s:
+        _solo(win, st, p, s, w, h, avail, light, c1, c2, now)
     p.save()
     p.setClipRect(QRectF(0, 0, w, y0 + 0.5))  # la línea que se hunde queda cortada por el agua
     for L, words in drawn:

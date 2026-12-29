@@ -623,7 +623,7 @@ def _rows(st, words, scale, maxw, px, px_min):
         if rows is not None:
             return px, widths, space, rows
         if px <= px_min:
-            return px, widths, space, kinetic.wrap(widths, space, maxw)[:4]
+            return px, widths, space, kinetic.wrap(widths, space, maxw)
         px = max(px_min, px * 0.92)
 
 
@@ -778,6 +778,58 @@ def _prebake(win, st, L, w, h, dpr):
         _word(win, st, L, 0, "c", w, h, dpr)
 
 
+def _porthole(p, s, w, h, avail, light):
+    """Modo sin letra: la carátula tras un círculo desempañado, con gotas; bokeh abajo que sigue la música."""
+    side = round(min(0.3 * h, 0.3 * avail))
+    pm = s.cover(side)
+    r = side / 2 * (1 + 0.02 * s.beat)
+    c = QPointF(avail / 2, 0.24 * h)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.setPen(Qt.NoPen)
+    halo = QRadialGradient(c, 1.5 * r)  # borde difuso del vaho retirado
+    for at, a in ((0.6, 0), (0.68, 120), (1.0, 0)):
+        halo.setColorAt(at, _c(frost.ICE, a))
+    p.setBrush(halo)
+    p.drawEllipse(c, 1.5 * r, 1.5 * r)
+    glass = QPainterPath()
+    glass.addEllipse(c, r, r)
+    p.save()
+    p.setClipPath(glass)
+    p.drawPixmap(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), pm, QRectF(pm.rect()))
+    p.restore()
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(_c(WHITE, 130), max(1.5, 0.004 * h)))
+    p.drawEllipse(c, r, r)
+    p.setPen(Qt.NoPen)
+    for k in range(3 if light else 6):  # gotas que resbalan del borde
+        ang = math.pi * (0.18 + 0.64 * ((k * 0.618) % 1))
+        x, y0 = c.x() + r * math.cos(ang), c.y() + r * math.sin(ang)
+        run = (s.pos * (0.11 + 0.03 * (k % 3)) + 0.37 * k) % 1
+        y = y0 + 0.09 * h * run * run
+        fade = 1 - run
+        p.setBrush(_c(frost.ICE, 90 * fade))
+        p.drawRoundedRect(QRectF(x - 1, y0, 2, y - y0), 1, 1)
+        p.setBrush(_c(WHITE, 210 * fade))
+        p.drawEllipse(QPointF(x, y), 0.005 * h, 0.0075 * h)
+    n = 7 if light else 14
+    step = 0.84 * avail / n
+    tint = color.mix(tuple(s.win.rgb), WHITE, 0.45)
+    p.setCompositionMode(QPainter.CompositionMode_Plus)
+    for i, v in enumerate(s.levels(n)):  # luces de ciudad desenfocadas: suben y crecen con su banda
+        x = 0.08 * avail + (i + 0.5) * step
+        y = (0.9 - 0.11 * v) * h
+        br = min(0.55 * step, (0.016 + 0.034 * v) * h)
+        g = QRadialGradient(x, y, br)
+        for at, a in ((0, 90 + 110 * v), (0.75, 70 + 100 * v), (1, 0)):
+            g.setColorAt(at, _c(tint if i % 3 else (255, 196, 120), a))
+        p.setBrush(g)
+        p.drawEllipse(QPointF(x, y), br, br)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "frost")
     st["baked"] = 0
@@ -824,6 +876,14 @@ def paint(win, p, now, w, h):
         x1, y1 = max(b.right() for b in boxes), max(b.bottom() for b in boxes)
         m = round(0.04 * h)
         st["text_rect"] = (round(x0) - m, round(y0) - m, round(x1 - x0) + 2 * m, round(y1 - y0) + 2 * m)
+    s = vistas.solo(win, now)
+    if s:  # el título baja bajo el círculo
+        _porthole(p, s, w, h, avail, light)
+        p.save()
+        k = 1 - s.level * (1 - min(1.0, avail / (1.1 * h)))  # en vertical, además encoge
+        p.translate(avail / 2, (frost.TEXT_Y + s.level * (0.6 - frost.TEXT_Y)) * h)
+        p.scale(k, k)
+        p.translate(-avail / 2, -frost.TEXT_Y * h)
     rows = max(L["rows"], 1)
     vh = (0.3 + 0.17 * rows) * h  # velo detrás de la letra: más denso con el círculo limpio
     _blit(p, st.get("veil"), QRectF(0.03 * avail, frost.TEXT_Y * h - vh / 2, 0.94 * avail, vh),
@@ -841,6 +901,8 @@ def paint(win, p, now, w, h):
     for k in range(len(L["boxes"])):  # y las desempañadas que falten de la línea actual
         if L["boxes"][k] is not None:
             _word(win, st, L, k, "c", w, h, dpr)
+    if s:
+        p.restore()
     _flash(p, flash, w, h)
 
 

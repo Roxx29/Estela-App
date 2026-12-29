@@ -8,7 +8,7 @@ import bisect
 import math
 from collections import namedtuple
 
-from . import effects, layout
+from . import effects, layout, sinletra
 
 MOOD = {"calm": 0.15, "normal": 0.5, "intense": 0.85}  # ambiente → fuerza de la escena
 RAMP = 2.0  # s: el ambiente cambia de escena sin saltos
@@ -82,6 +82,9 @@ def read(win, st, now, pos):
     since = pos - start
     mood = mood_level(st, getattr(win, "mood", "normal"), now)
     chorus = chorus_level(k, prev_in, cur_in, since)
+    spans = getattr(win, "solo_spans", None)
+    if spans:  # sin letra no hay estribillos: con la música intensa la escena sube igual
+        chorus = max(chorus, sinletra.level(spans, pos) * _clamp((mood - 0.5) / 0.35))
     snap = win.snap or {}
     duration = snap.get("duration") or 0.0
     outro = outro_level(k, len(win.groups), since, pos, duration)

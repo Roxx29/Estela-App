@@ -3,7 +3,12 @@
 Cada módulo pinta todo (fondo incluido) y guarda sus cachés en state(win, clave), que la ventana vacía al
 cambiar de canción, de tamaño o de estilo. La lógica pura (sin Qt) va aparte, con su test.
 """
-from PySide6.QtCore import QRectF
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPixmap
+
+from . import effects, sinletra
 
 VIEWS = {}
 
@@ -27,6 +32,62 @@ def status(win, p, rgb=(255, 255, 255)):
     else:
         return False
     return True
+
+
+class Solo:
+    """Señales del modo sin letra para un fotograma (título y artista ya van como líneas de letra).
+
+    level 0..1 (opacidad del modo), pos (posición de la canción), beat/drop/energy 0..1.
+    """
+
+    def __init__(self, win, level, pos, now):
+        self.win, self.level, self.pos = win, level, pos
+        self.beat = effects.env(now - win.beat_t, 0.04, 0.25)
+        self.drop = effects.env(now - win.drop_t, 0.08, 1.8)
+        self.energy = max(0.0, min(1.0, win.backdrop.energy or 0.0))
+
+    def levels(self, n):
+        """n alturas 0..1 del visualizador (graves primero)."""
+        return sinletra.levels(n, self.pos, self.energy, self.beat, self.drop)
+
+    def cover(self, side):
+        """Carátula cuadrada de `side` px lógicos (en caché); sin portada, un degradado del color con ♪."""
+        win = self.win
+        img, dpr = win.cover.img, win.devicePixelRatioF()
+        n = max(8, round(side * dpr))
+        key = (img.cacheKey() if img is not None else tuple(win.rgb), n, dpr)
+        pm = win.solo_covers.get(key)
+        if pm is None:
+            if len(win.solo_covers) > 7:
+                win.solo_covers.clear()
+            if img is not None:
+                pm = QPixmap.fromImage(img.scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+            else:
+                pm = QPixmap(n, n)
+                q = QPainter(pm)
+                g = QLinearGradient(QPointF(0, 0), QPointF(n, n))
+                g.setColorAt(0, QColor(*win.rgb))
+                g.setColorAt(1, QColor(*win.rgb).darker(300))
+                q.fillRect(pm.rect(), g)
+                font = QFont(win.family)
+                font.setPixelSize(max(8, n // 2))
+                q.setFont(font)
+                q.setPen(QColor(255, 255, 255, 190))
+                q.drawText(pm.rect(), Qt.AlignCenter, "♪")
+                q.end()
+            pm.setDevicePixelRatio(dpr)
+            win.solo_covers[key] = pm
+        return pm
+
+
+def solo(win, now=None):
+    """Solo del fotograma, o None si el modo sin letra no está puesto (hay letra, mensaje o anuncio)."""
+    snap = win.snap
+    if not snap or snap["ad"] or not win.solo_spans:
+        return None
+    pos = win.position()
+    level = sinletra.level(win.solo_spans, pos)
+    return Solo(win, level, pos, time.monotonic() if now is None else now) if level > 0.001 else None
 
 
 def blit(p, pm, cx, cy, scale=1.0, alpha=1.0):

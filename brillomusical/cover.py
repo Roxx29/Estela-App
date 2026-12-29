@@ -7,7 +7,7 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPixmap, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPixmap
 
 MODES = ("card", "top", "center", "hidden")
 NAMES = {"card": "Tarjeta (abajo izquierda)", "top": "Arriba a la izquierda", "center": "Centro (marca de agua)",
@@ -16,7 +16,6 @@ SHADOW = 18
 OUT_T, IN_DELAY, IN_T = 0.2, 0.12, 0.45  # cambio de canción en la tarjeta
 ART_FADE = 1.5  # marca de agua
 MARK_ALPHA = 0.20
-HERO_DELAY, HERO_GO, HERO_BACK = 0.3, 0.9, 0.7  # carátula grande: espera, ida al centro, vuelta
 
 
 # --- lógica pura ---
@@ -41,35 +40,6 @@ def avoid_rect(mode, w, h):
     g = card_geometry(w, h)
     # margen extra: la palabra se escribe al lado de su estrella y no debe montarse sobre la tarjeta
     return 0.0, max(0.0, g["y"] / h - 0.06), min(1.0, (g["x"] + g["w"]) / w + 0.06), 1.0
-
-
-def hero_geometry(w, h, native):
-    """Carátula grande (sin letra): (x, y, lado), centrada en horizontal y a 0,40·h; nunca > 2,5× la real."""
-    side = min(0.42 * h, 0.32 * w, 2.5 * native)
-    return w / 2 - side / 2, 0.40 * h - side / 2, side
-
-
-def origin_rect(mode, w, h, native=1000):
-    """Dónde está ahora la carátula según su posición (de ahí sale hacia el centro)."""
-    if mode == "card":
-        g = card_geometry(w, h)
-        return g["x"] + g["pad"], g["y"] + g["pad"], g["a"]
-    if mode == "top":
-        return 16.0, 10.0, max(28.0, min(56.0, 0.05 * h))
-    if mode == "center":
-        side = 0.55 * h
-        return (w - side) / 2, (h - side) / 2, side
-    x, y, s = hero_geometry(w, h, native)  # oculta: aparece casi en su sitio
-    return x + 0.05 * s, y + 0.05 * s, 0.9 * s
-
-
-def arc_lerp(a, b, e, lift):
-    """Interpola dos rectángulos (x, y, lado) subiendo en arco `lift` px a mitad de camino."""
-    if e <= 0:
-        return a
-    x = a[0] + (b[0] - a[0]) * e
-    y = a[1] + (b[1] - a[1]) * e - lift * math.sin(math.pi * e)
-    return x, y, a[2] + (b[2] - a[2]) * e
 
 
 def progress(pos, duration):
@@ -107,8 +77,6 @@ class Cover:
         self.marks = {}  # marca de agua escalada por (art_id, lado)
         self.album = ""
         # carátula grande (sin letra / instrumental): progreso 0 (en su sitio) → 1 (en el centro)
-        self.hero_on, self.hero_scale, self.hero_t0, self.hero_from = False, 1.0, -1e9, 0.0
-        self.hero_cache = {}  # pixmaps de portada, halo y textos de la carátula grande
 
     def set_mode(self, mode):
         if mode in MODES:
@@ -136,138 +104,6 @@ class Cover:
         return avoid_rect(self.mode, w, h)
 
     # --- carátula grande: sin letra (×1, con textos) o instrumental largo (×0,7, sin textos) ---
-    def set_hero(self, on, scale=1.0):
-        if on == self.hero_on and (not on or scale == self.hero_scale):
-            return
-        now = time.monotonic()
-        self.hero_from = self.hero_progress(now)  # sin saltos si cambia a mitad
-        self.hero_on, self.hero_t0 = on, now
-        if on:
-            self.hero_scale = scale
-        else:
-            self.track_t0 = now + HERO_BACK - IN_DELAY  # la tarjeta vuelve a entrar cuando llega a su sitio
-            self.old_front = None
-
-    def hero_progress(self, now=None):
-        now = time.monotonic() if now is None else now
-        age = now - self.hero_t0
-        if self.hero_on:  # arranca con decisión y se posa suave
-            t = max(0.0, min(1.0, (age - HERO_DELAY) / HERO_GO))
-            e = 1 - (1 - t) ** 3
-            return self.hero_from + (1 - self.hero_from) * e
-        t = max(0.0, min(1.0, age / HERO_BACK))
-        return self.hero_from * (1 - t * t * (3 - 2 * t))
-
-    def hero_busy(self):
-        """¿Hay animación de la carátula grande en marcha (o visible, que respira)?"""
-        return self.hero_progress() > 0
-
-    def draw_hero(self, p, w, h, rgb, prog, energy, dpr, native):
-        """Dibuja la carátula grande; devuelve True si se ve (la tarjeta normal no se dibuja)."""
-        now = time.monotonic()
-        e = self.hero_progress(now)
-        if e <= 0 or self.key is None:
-            return False
-        tx, ty, ts = hero_geometry(w, h, native)
-        k = self.hero_scale
-        target = (tx + ts * (1 - k) / 2, ty + ts * (1 - k) / 2, ts * k)
-        x, y, s = arc_lerp(origin_rect(self.mode, w, h, native), target, e, 0.1 * h)
-        fade = e if self.mode in ("hidden", "center") else min(1.0, e * 4)
-        cx, cy = x + s / 2, y + s / 2
-        # halo del color de la portada que respira con la música
-        halo = self._hero_halo(rgb)
-        hs = 1.6 * s * (1 + 0.015 * energy)
-        p.setOpacity(0.35 * e)
-        p.drawPixmap(QRectF(cx - hs / 2, cy - hs / 2, hs, hs), halo, QRectF(halo.rect()))
-        # sombra en capas y portada con esquinas redondeadas
-        radius = 0.06 * s
-        for grow, alpha in ((28, 0.06), (16, 0.09), (6, 0.14)):  # sombra hacia abajo y los lados (no un marco)
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(x - grow, y + 0.04 * s, s + 2 * grow, s + 1.5 * grow), radius + grow, radius + grow)
-            p.setOpacity(alpha * e)
-            p.fillPath(path, QColor(0, 0, 0))
-        p.setOpacity(fade)
-        art = self._hero_art(round(target[2] * dpr), dpr, rgb)
-        p.drawPixmap(QRectF(x, y, s, s), art, QRectF(art.rect()))
-        if k >= 1 and self.hero_on:  # textos: subiendo, cuando la portada ya ha llegado
-            ta = max(0.0, min(1.0, (now - self.hero_t0 - 0.95) / 0.45))
-        else:
-            ta = e if k >= 1 else 0.0
-        if ta > 0:
-            text = self._hero_text(w, h, rgb, dpr)
-            tw, th = text.width() / dpr, text.height() / dpr
-            p.setOpacity(ta)
-            rise = 16 * (1 - ta) ** 2
-            p.drawPixmap(QRectF(w / 2 - tw / 2, ty + ts + 0.03 * h + rise, tw, th), text, QRectF(text.rect()))
-            if prog is not None:  # del ancho de la carátula y subiendo con los textos
-                bh = max(3.0, 0.005 * h)
-                by = ty + ts + 0.03 * h + rise + th + 0.03 * h
-                _bar(p, QRectF(w / 2 - ts / 2, by, ts, bh), prog, rgb)
-        p.setOpacity(1.0)
-        return True
-
-    def _hero_art(self, n, dpr, rgb):
-        key = ("art", self.art_id, n)
-        pm = self.hero_cache.get(key)
-        if pm is None:
-            n = max(1, n)
-            pm = QPixmap(n, n)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.Antialiasing)
-            q.setRenderHint(QPainter.SmoothPixmapTransform)
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(0, 0, n, n), 0.06 * n, 0.06 * n)
-            if self.img is None:
-                q.fillPath(path, QColor(*rgb, 64))
-            else:
-                q.setClipPath(path)
-                q.drawImage(QRectF(0, 0, n, n), self.img)
-            q.end()
-            self.hero_cache = {kk: v for kk, v in self.hero_cache.items() if kk[0] != "art"}
-            self.hero_cache[key] = pm
-        return pm
-
-    def _hero_halo(self, rgb):
-        key = ("halo", tuple(rgb))
-        pm = self.hero_cache.get(key)
-        if pm is None:
-            pm = QPixmap(256, 256)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            g = QRadialGradient(QPointF(128, 128), 128)
-            g.setColorAt(0, QColor(*rgb, 255))
-            g.setColorAt(0.45, QColor(*rgb, 110))
-            g.setColorAt(1, QColor(*rgb, 0))
-            q.fillRect(pm.rect(), g)
-            q.end()
-            self.hero_cache = {kk: v for kk, v in self.hero_cache.items() if kk[0] != "halo"}
-            self.hero_cache[key] = pm
-        return pm
-
-    def _hero_text(self, w, h, rgb, dpr):
-        """Título, artista y álbum centrados (jerarquía: grande / medio / pequeño)."""
-        key = ("text", self.key, w, h, dpr)
-        pm = self.hero_cache.get(key)
-        if pm is None:
-            lines = [(self.title, self._font(0.045 * h, True), QColor(255, 255, 255, 245)),
-                     (self.artist, self._font(0.028 * h), QColor(255, 255, 255, 178))]
-            if self.album and self.album != self.title:
-                lines.append((self.album, self._font(0.022 * h), QColor(255, 255, 255, 128)))
-            maxw = 0.8 * w
-            widths = [min(QFontMetricsF(f).horizontalAdvance(t) + 6, maxw) for t, f, _ in lines]
-            heights = [QFontMetricsF(f).height() for _, f, _ in lines]
-            tw, th = max(widths), sum(heights) + 0.008 * h * (len(lines) - 1)
-            pm, q = self._canvas(tw, th, dpr)
-            yy = 0.0
-            for (t, f, c), lw, lh in zip(lines, widths, heights):
-                self._text(q, (tw - lw) / 2 + 3, yy + QFontMetricsF(f).ascent(), t, f, lw, c)
-                yy += lh + 0.008 * h
-            q.end()
-            self.hero_cache = {kk: v for kk, v in self.hero_cache.items() if kk[0] != "text"}
-            self.hero_cache[key] = pm
-        return pm
-
     def _font(self, px, bold=False):
         f = QFont(self.family)
         f.setPixelSize(max(8, round(px)))

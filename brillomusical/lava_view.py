@@ -246,13 +246,15 @@ def _bridge(p, a, b):
     p.drawPath(path)
 
 
-def _hero_path(cx, cy, rx, ry, pos):
+def _hero_path(cx, cy, rx, ry, pos, bumps=None):
     """Gota central: contorno de 10 puntos que respira con la canción, suavizado (Catmull-Rom → bezier)."""
     n = 10
     pts = []
     for i in range(n):
         a = 2 * math.pi * i / n
         k = 1 + 0.035 * math.sin(pos * 2.1 + 2 * a) + 0.025 * math.sin(-pos * 3.3 + 3 * a + 1)
+        if bumps:  # sin letra: la gota se deforma con el visualizador
+            k += bumps[i]
         pts.append(QPointF(cx + rx * k * math.cos(a), cy + ry * k * math.sin(a)))
     path = QPainterPath(pts[0])
     for i in range(n):
@@ -433,6 +435,33 @@ def _prebake(st, L, accent, ink, dpr):
 
 # --- pintura ---
 
+def _solo(p, s, cx, cy, r, hot, light):
+    """Sin letra: carátula redonda dentro de la gota central, con el borde fundido, y burbujas al golpe."""
+    pm = s.cover(round(2 * r))
+    r *= 1 + 0.025 * s.beat
+    edge = _hero_path(cx, cy, r, r, s.pos * 1.4)  # contorno que ondula: borde fundido
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setOpacity(s.level)
+    p.setClipPath(edge)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawPixmap(QRectF(cx - 1.08 * r, cy - 1.08 * r, 2.16 * r, 2.16 * r), pm, QRectF(pm.rect()))
+    p.setClipping(False)
+    p.setBrush(Qt.NoBrush)
+    for width, alpha in ((0.13, 90), (0.055, 255)):
+        p.setPen(QPen(QColor(*hot, alpha), width * r))
+        p.drawPath(edge)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(*hot))
+    for i in range(3 if light else 6):  # el golpe suelta burbujas alrededor
+        a = 2 * math.pi * (i + effects.jit(i)) / (3 if light else 6)
+        d = r * (1.55 + 0.45 * (1 - s.beat))
+        rr = r * (0.05 + 0.07 * effects.jit(i, 2)) * s.beat
+        if rr > 0.5:
+            p.drawEllipse(QPointF(cx + d * math.cos(a), cy + d * math.sin(a)), rr, rr)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "lava")
     st["baked"] = 0
@@ -583,6 +612,13 @@ def paint(win, p, now, w, h):
     by += (0.6 * hr0 - by) * quiet
     sx, sy = lava.beat_scale(A.beat)
     hx, hy = bx * sx, by * sy
+    s = vistas.solo(win, now)
+    bumps = None
+    if s:  # la gota crece hasta abrazar la carátula
+        side = min(0.34 * h, 0.30 * avail)
+        hx += (0.64 * side - hx) * s.level
+        hy += (0.64 * side - hy) * s.level
+        bumps = [0.30 * v * s.level for v in s.levels(10)]
     hr = min(hx, hy)
     if not light:  # resplandor de la gota: sprite borroso teñido (el bloom común costaba ~1,4 ms)
         glow = _tint(st, soft, lava.cool(high, cold))
@@ -616,7 +652,7 @@ def paint(win, p, now, w, h):
     if not light:
         for b in blobs:  # las gotas que pasan se pegan a la central con un cuello
             _bridge(p, (cx, cy, 0.93 * hr), b)
-    p.drawPath(_hero_path(cx, cy, hx, hy, pos))
+    p.drawPath(_hero_path(cx, cy, hx, hy, pos, bumps))
     p.setOpacity(0.55)
     p.setRenderHint(QPainter.SmoothPixmapTransform, False)  # brillo difuso: no hace falta suavizar
     p.drawPixmap(QRectF(cx - 0.8 * hx, cy - 0.98 * hy, 1.0 * hx, 0.55 * hy), gloss, QRectF(gloss.rect()))
@@ -648,6 +684,10 @@ def paint(win, p, now, w, h):
         p.drawPixmap(r, pm, QRectF(pm.rect()))
 
     vis = 1 - quiet
+    if s:
+        vis *= 1 - s.level  # la gota lleva la carátula: el título va en la línea de abajo
+        _solo(p, s, cx, cy, side / 2, color.mix(high, lava.WHITE, 0.2), light)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
     hero_word(prev, (1 - a_word) * vis, 1 - 0.06 * a_word, min(1.0, bx / prx))
     hero_word(cur, a_word * vis, wsc, min(1.0, bx / rx), glow=True)
 

@@ -690,6 +690,33 @@ def _draw_line(win, st, p, L, pos, dpr, light, out, fade, age):
         _block(win, st, p, L, last[0], pos, dpr, light, None, last[1], fade)
 
 
+def _solo(p, s, w, h, avail, c1, c2, light):
+    """Sin letra: carátula en la cara de un cubo grande y columnas de cubos al pie según los niveles."""
+    side = min(0.28 * h, 0.30 * avail)
+    pm = s.cover(round(side))
+    p.save()
+    p.setPen(Qt.NoPen)
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    n = 10 if light else 20
+    hw = 0.36 * avail / n
+    for i, v in enumerate(s.levels(n)):
+        x = avail * (0.10 + 0.80 * (i + 0.5) / n)
+        tall = (0.015 + 0.17 * v) * h
+        _column(p, x, 0.90 * h - tall, hw, hw * 0.55, tall, c1 if i % 2 == 0 else c2)
+    side *= 1 + 0.02 * s.beat
+    d = 0.14 * side
+    x0, y0 = avail / 2 - side / 2 - d / 2, 0.23 * h - side / 2 + d / 2
+    x1, y1 = x0 + side, y0 + side
+    _poly(p, color.mix(c1, WHITE, 0.15), (x0, y0), (x0 + d, y0 - d), (x1 + d, y0 - d), (x1, y0))
+    _poly(p, color.mix(c1, NIGHT, 0.55), (x1, y0), (x1 + d, y0 - d), (x1 + d, y1 - d), (x1, y1))
+    p.drawPixmap(QRectF(x0, y0, side, side), pm, QRectF(pm.rect()))
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(*color.mix(c1, WHITE, 0.4)), 2.0))
+    p.drawRect(QRectF(x0, y0, side, side))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "cubes")
     st["baked"] = 0
@@ -710,6 +737,11 @@ def paint(win, p, now, w, h):
         a_old, a_new = 0.0, a_new * sf
     st["idle"] = new < 0 or (a_new < 0.05 and a_old < 0.05)
     dpr = win.devicePixelRatioF()
+    s = vistas.solo(win, now)
+    if s:  # carátula y columnas; el texto baja para dejarles sitio
+        _solo(p, s, w, h, w - win.reserved, c1, c2, light)
+        p.save()
+        p.translate(0, 0.15 * h * s.level)
     if new < 0:
         win._message(p, "♪", rgb=message)
     else:
@@ -722,6 +754,8 @@ def paint(win, p, now, w, h):
             _draw_line(win, st, p, Ln, pos, dpr, light, None, a_new, pos - t_in)
         if new + 1 < len(idx) and pos > times[new + 1] - 1.0:
             _prebake(st, _line(win, st, idx[new + 1], ends[new + 1], w, h, c1, c2, dpr), dpr)
+    if s:
+        p.restore()
     f = cubes.flash(now - win.drop_t)
     if f:
         p.setOpacity(f)

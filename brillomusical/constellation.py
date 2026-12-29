@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QFontInfo, QFontMetricsF, QPain
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from . import (backdrop, color, cover, dock, effects, finish, history, kinetic, layout, loco, lyrics, media, menu_view,
-               neon_view, nyc, nyc_view, panels, quality, ribbon, search_view, sheet, transitions, ui, vistas, wheel, ytm)
+               neon_view, nyc, nyc_view, panels, quality, ribbon, search_view, sheet, sinletra, transitions, ui, vistas, wheel, ytm)
 from .color import FALLBACK
 
 # tamaños en fracción de la altura de la ventana: (estrella, texto)
@@ -34,6 +34,7 @@ TEXT_TINT = 0.15  # dúos: texto blanco con este poco del color de su voz
 MINI_FLASH, MINI_MIN = 0.2, 0.09  # destello breve al empezar cada trozo cantado de >= 90 ms
 WHITE = (255, 255, 255)
 SEARCHING = "Buscando letra…"
+WAITING = "Esperando música…"
 HELP = "Espacio play/pausa · N/P siguiente/anterior · Mayús+←/→ ±10 s · Ctrl+F busca · , o M menú · F pantalla completa · L estilo · B fondo · C carátula · T transición · ←/→ sincronizar · H atajos"
 FIRST_TIP = "Mueve el ratón abajo para ver los controles. Ctrl+F busca."
 CURSOR_HIDE = 2500  # ms quieto en pantalla completa antes de ocultar el cursor
@@ -170,11 +171,14 @@ class LyricsWindow(QWidget):
         self.hd_key = None  # canción cuya portada grande (iTunes) ya está puesta: la de Windows no la pisa
         self.snap = None
         self.lines, self.groups = [], []
+        self.real, self.real_lines = [], []  # la letra recibida, sin las líneas del modo sin letra
+        self.solo_spans, self.solo_key, self.solo_covers = [], None, {}
+        self.sung = set()  # inicios de las líneas de letra de verdad
         self.model, self.breaks, self.duet, self.v2 = [], [], False, None
         self.reserved = 0.0  # franja derecha reservada (px), p. ej. para el panel de sala
         self.cur_state = (None, None, 0.0)  # (estrofa, palabra actual, posición): la palabra solo avanza
         self.tint = (None, None, -1e9)  # (voz anterior, voz actual, desde): fundido de 200 ms entre cantantes
-        self.status = "Esperando música…"
+        self.status = WAITING
         self.rgb = FALLBACK
         self.star = _star_path()
         self.halos = {}  # halo por color (cada voz el suyo)
@@ -214,6 +218,9 @@ class LyricsWindow(QWidget):
                 if snap.get("cover"):
                     self.cover.set_art(snap["art_id"], *snap["cover"])
                     self._thumb(key)
+        if snap and not snap["ad"] and self._solo_key() != self.solo_key:  # título o duración: se recompone
+            self._apply()
+            self.shown = None
         self._update_timer()
         self.update()
 
@@ -224,6 +231,8 @@ class LyricsWindow(QWidget):
         # la última estrofa de la canción anterior termina de irse (no desaparece de golpe)
         self.old_items = [dict(it) for it in self.last_items] if self.last_items else self.leaving_now
         self.shown, self.last_items, self.trans_t0 = None, [], time.monotonic()
+        if self.solo_spans and status.startswith(("Sin conexión", "Sin conexion")):
+            self.toast(status, 5)  # el título ocupa el sitio del mensaje
         self._update_timer()
         self.update()
 
@@ -231,20 +240,42 @@ class LyricsWindow(QWidget):
         """Letra mejor de la misma canción: sin letra en pantalla se muestra ya; si no, al empezar la siguiente estrofa."""
         if lines is self.raw or lines is self.pending:
             return
-        if not self.lines:
+        if not self.real_lines:
             return self.set_lyrics("", lines)
         self.pending = lines
 
     def _load(self, lines):
         self.raw = lines
-        self.model = layout.to_model(lines)
-        self.lines = lyrics.legacy(self.model)
+        self.real = layout.to_model(lines)
+        self._apply()
+
+    def _solo_key(self):
+        """Lo que cambia las líneas del modo sin letra: canción, duración y si ya se puede rellenar sin letra."""
+        snap = self.snap
+        if not snap or snap["ad"]:
+            return None
+        return snap["title"], snap["artist"], round(snap["duration"] or 0), self.status not in (SEARCHING, WAITING, "")
+
+    def _apply(self):
+        """Modelo en pantalla: la letra recibida más título y artista donde no hay letra (sinletra.py)."""
+        self.solo_key = self._solo_key()
+        model, self.solo_spans = self.real, []
+        if self.solo_key:
+            model, self.solo_spans = sinletra.fill(self.real, *self.solo_key)
+        self.model = model
+        self.lines = lyrics.legacy(model)
         self.times = [t for t, _ in self.lines]
         self.groups = layout.stanzas(self.lines)
-        self.chorus = layout.chorus(self.lines, self.groups)  # estribillos: transición de impacto en Automática
-        self.breaks = layout.breaks(self.model)  # huecos >= 8 s: cuenta atrás
-        self.gaps = layout.gaps(self.model)  # instrumentales largos: carátula grande
-        self.duet = any(line["agent"] == "v2" for line in self.model)
+        real = lyrics.legacy(self.real)
+        sung = {ln[0] for ln in real if ln[1].strip()}
+        self.real_lines = real if sung else []
+        self.sung = sung
+        # estribillos (transición de impacto en Automática): solo de la letra de verdad
+        mine = [k for k, g in enumerate(self.groups) if self.lines[g[0]][0] in sung]
+        self.chorus = {mine[n] for n in layout.chorus(self.lines, [self.groups[k] for k in mine])}
+        self.breaks = layout.breaks(self.real)  # huecos >= 8 s: cuenta atrás
+        self.gaps = layout.gaps(model)  # instrumentales sin rellenar (sin título)
+        self.duet = any(line["agent"] == "v2" for line in model)
         self.v2 = None  # color de la 2.ª voz: se calcula una vez por canción
         self.cur_state, self.tint = (None, None, 0.0), (None, None, -1e9)
         self.loco_k, self.loco_n, self.loco_next = None, 0, None  # canción nueva: Loco vuelve a contar
@@ -299,6 +330,10 @@ class LyricsWindow(QWidget):
             return False
         pos = self.position()
         return any(a <= pos <= b for a, b in self.gaps)
+
+    def in_solo(self):
+        """¿Sin letra ahora mismo? (canción sin letra o instrumental largo; para el fondo automático)."""
+        return self.in_gap() or bool(self.snap) and sinletra.level(self.solo_spans, self.position()) > 0
 
     def set_hd_art(self, key, art_id, backdrop_data, cover_data):
         """Portada grande (iTunes) de la canción `key`; se ignora si ya suena otra (un anuncio no cuenta)."""
@@ -451,7 +486,7 @@ class LyricsWindow(QWidget):
         """El fondo Al ritmo y los automáticos necesitan el medidor aunque el borde esté apagado."""
         return (self.isVisible() and not self.isMinimized()
                 and (self.backdrop.setting in ("beat", "auto") or self.trans_setting == "auto"
-                     or self.style != "constellation" or self.style_setting == "loco"))
+                     or self.style != "constellation" or self.style_setting == "loco" or bool(self.solo_spans)))
 
     def set_energy(self, e):
         self.backdrop.energy = e
@@ -904,6 +939,11 @@ class LyricsWindow(QWidget):
             seed = zlib.crc32(f"{self.snap['title'] if self.snap else ''}|{k}".encode())
             avoid = self.cover.avoid(self.width(), self.height())  # sin estrellas bajo la tarjeta
             pts, links = layout.arrange([(wd["voice"], wd["bg"]) for wd in words], seed, avoid, self.duet)
+            if self.lines[self.groups[k][0]][0] not in self.sung:  # título y artista: en filas, bajo la carátula
+                rows = [len(self.model[li]["words"]) for li in self.groups[k]]
+                pts = [(0.5 + (i - (n - 1) / 2) * min(0.17, 0.84 / n), 0.67 + 0.15 * r + 0.025 * (-1) ** i)
+                       for r, n in enumerate(rows) for i in range(n)]
+                links = [None if i == 0 else i - 1 for i in range(len(pts))]
             main, n = [], 0
             for wd in words:
                 main.append(n)
@@ -1020,27 +1060,26 @@ class LyricsWindow(QWidget):
         snap = self.snap
         pos = self.position() if snap else 0.0
         playing_song = bool(snap) and not snap["ad"]
-        # carátula grande: sin letra (estado final, no mientras se busca) o instrumental largo
-        # entre dos canciones sin letra la carátula no va y vuelve mientras se busca la siguiente
-        no_lyrics = (playing_song and not self.lines and self.status != ""
-                     and (self.status != SEARCHING or self.cover.hero_on))
+        solo = vistas.solo(self, now)  # sin letra: carátula y visualizador propios; título y artista van como letra
+        k_solo = solo.level if solo else 0.0
         gap = playing_song and bool(self.lines) and any(a <= pos <= b for a, b in self.gaps)
-        self.cover.set_hero(no_lyrics or gap, 1.0 if no_lyrics else 0.7)
         if self.cover.mode == "center" and not pulse:  # se apaga a la vez que llega la carátula grande (sin parpadeo)
-            self.cover.draw_watermark(p, w, h, push, self.devicePixelRatioF(), 1 - self.cover.hero_progress())
+            self.cover.draw_watermark(p, w, h, push, self.devicePixelRatioF(), 1 - k_solo)
         if not light and not pulse:  # Ligera: sin estrellas que titilan ni nebulosa
             self._background(p, now, w, h)
         prog = cover.progress(pos - self.offset, snap["duration"]) if snap else None
         native = 1000 if self.hd_key and self.hd_key == self.cover.key else 120
-        hero = playing_song and self.cover.draw_hero(p, w, h, self.rgb, prog, self.backdrop.energy,
-                                                     self.devicePixelRatioF(), native)
-        if playing_song and not hero and (self.cover.mode == "top" or self.cover.mode == "card" and not pulse):
-            dy = self._card_lift(w, h) if self.cover.mode == "card" else 0.0
+        if solo:
+            self._solo_published(p, solo, w, h)
+        if playing_song and k_solo < 1 and (self.cover.mode == "top" or self.cover.mode == "card" and not pulse):
             p.save()
-            p.translate(0, dy)
+            if self.cover.mode == "card":  # sin letra la tarjeta se va por abajo: la carátula ya está en la escena
+                p.translate(0, self._card_lift(w, h) + k_solo * 0.3 * h)
+            else:
+                p.translate(0, -k_solo * 0.15 * h)
             self.cover.draw_front(p, w, h, self.rgb, prog, self.devicePixelRatioF())
             p.restore()
-        elif snap and not hero:
+        elif snap and not solo:
             p.setOpacity(0.4)
             p.drawPixmap(QPointF(0.06 * w, 0.045 * h), self._text_pixmap(f"{snap['title']} · {snap['artist']}", 13, False,
                                                              (255, 255, 255), False))
@@ -1050,11 +1089,9 @@ class LyricsWindow(QWidget):
         if snap["ad"]:
             return self._message(p, "Anuncio · la música vuelve enseguida")
         if self.style == "kinetic" and self.lines:
-            return self._kinetic(p, pos, now, w, h, gap, hero)
+            return self._kinetic(p, pos, now, w, h, gap)
         if not self.lines:
             self._leaving(p, self.trans_P, age)  # la última estrofa termina de irse
-            if hero:  # pie discreto del grupo carátula + textos + barra
-                return self._message(p, self.status, y=0.86, alpha=0.45, size=0.020 * h, rgb=(255, 255, 255))
             return self._message(p, self.status)
 
         # tras un instrumental (hasta la siguiente línea) no vuelve la estrofa de antes
@@ -1072,7 +1109,7 @@ class LyricsWindow(QWidget):
         if k is None:
             self.last_items = []
             self._extras(p, P, age, old_pts, [])
-            if not self._countdown(p, pos) and not hero:
+            if not self._countdown(p, pos):
                 self._message(p, "♪")
             return
 
@@ -1169,6 +1206,58 @@ class LyricsWindow(QWidget):
         self.rib = (key, (times, lets, widths, offs, step), self.lines)
         return self.rib[1]
 
+    def _solo_published(self, p, s, w, h):
+        """Sin letra en Constelación (la carátula es un planeta con un anillo de estrellas) y Latido (tarjeta que
+        late y tres barras)."""
+        avail = w - self.reserved
+        light = self.quality.light
+        p.save()
+        p.setOpacity(s.level)
+        if self.style == "kinetic":
+            side = min(0.34 * h, 0.34 * avail)
+            cx, cy = 0.74 * avail, 0.36 * h
+            grow = 1 + 0.03 * s.beat
+            r = QRectF(cx - side * grow / 2, cy - side * grow / 2, side * grow, side * grow)
+            clip = QPainterPath()
+            clip.addRoundedRect(r, 12, 12)
+            p.save()
+            p.setClipPath(clip)
+            p.drawPixmap(r, s.cover(side), QRectF(s.cover(side).rect()))
+            p.restore()
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 230))
+            for i, v in enumerate(s.levels(3)):
+                bw = side * (0.15 + 0.85 * v)
+                p.drawRoundedRect(QRectF(cx - bw / 2, cy + side * 0.6 + i * 0.045 * h, bw, 0.028 * h), 6, 6)
+        else:
+            side = min(0.28 * h, 0.3 * avail)
+            c = QPointF(0.5 * avail, 0.30 * h)
+            n = 28 if light else 56
+            vals = s.levels(n // 2)
+            vals += vals[::-1]  # anillo simétrico
+            pts = []
+            for i, v in enumerate(vals):
+                a = 2 * math.pi * i / n + math.pi / 2 + 0.05 * s.pos
+                rr = side * (0.62 + 0.24 * v)
+                pts.append(QPointF(c.x() + rr * math.cos(a), c.y() + rr * math.sin(a)))
+            tint = QColor(*_legible(tuple(self.rgb)))
+            tint.setAlpha(110)
+            p.setPen(QPen(tint, 1.2))
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline(pts + pts[:1])
+            p.drawEllipse(c, side * 0.56, side * 0.56)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 235))
+            for pt, v in zip(pts, vals):
+                d = 1.5 + 0.007 * h * v + 0.003 * h * s.beat
+                p.drawEllipse(pt, d, d)
+            disc = QRectF(c.x() - side / 2, c.y() - side / 2, side, side)
+            clip = QPainterPath()
+            clip.addEllipse(disc)
+            p.setClipPath(clip)
+            p.drawPixmap(disc, s.cover(side), QRectF(s.cover(side).rect()))
+        p.restore()
+
     def _ribbon(self, p, now, w, h):
         """Cinta: papel claro, la letra recorriendo una cinta en S que se retuerce, y el rótulo del título al empezar."""
         p.fillRect(self.rect(), QColor(*ribbon.PAPER))
@@ -1197,7 +1286,7 @@ class LyricsWindow(QWidget):
         self._speakers(p, w, h, now, beat, pos)
         p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
         # la cinta aparece cuando se va el rótulo (si se entra a mitad de canción, ya está)
-        card_end, fade_in = ribbon.card_end(self.lines[0][0] if self.lines else None)
+        card_end, fade_in = ribbon.card_end(self.real_lines[0][0] if self.real_lines else None)
         fade = 1.0 if card_end is None or pos >= card_end + fade_in else max(0.0, (pos - card_end) / fade_in)
         p.setOpacity(fade)
         lo, hi = m_now - anchor, (m_now + length - anchor) if fade > 0 else -1e18  # bajo el rótulo, nada
@@ -1222,6 +1311,28 @@ class LyricsWindow(QWidget):
                 p.restore()
         p.setOpacity(1.0)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
+        solo = vistas.solo(self, now)
+        if solo:  # sin letra: la carátula como lámina sobre el papel y una onda de tinta
+            side = min(0.26 * h, 0.26 * w)
+            p.save()
+            p.setOpacity(solo.level * fade)  # tras el rótulo
+            p.translate(0.59 * (w - self.reserved), 0.68 * h)
+            p.rotate(4)
+            m = 0.05 * side
+            p.fillRect(QRectF(-side / 2 - m + 5, -side / 2 - m + 7, side + 2 * m, side + 2 * m), QColor(0, 0, 0, 45))
+            p.fillRect(QRectF(-side / 2 - m, -side / 2 - m, side + 2 * m, side + 2 * m), QColor(250, 249, 245))
+            p.drawPixmap(QRectF(-side / 2, -side / 2, side, side), solo.cover(side), QRectF(solo.cover(side).rect()))
+            p.restore()
+            vals = solo.levels(20 if light else 40)
+            wave = QPainterPath()
+            for i, v in enumerate(vals):
+                x, dy = w * (0.02 + 0.5 * i / (len(vals) - 1)), 0.09 * h * v * (-1 if i % 2 else 1)
+                wave.moveTo(x, 0.84 * h) if i == 0 else wave.lineTo(x, 0.84 * h + dy)
+            p.setOpacity(solo.level * fade)  # tras el rótulo
+            p.setPen(QPen(QColor(*accent), max(2.0, 0.006 * h), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(wave)
+            p.setOpacity(1.0)
         self._tide(p, w, h, 0.0 if light and not self.animating else now, beat, 24 if light else 64)
         gap = next(((a, b) for a, b in self.gaps if a <= pos <= b), None)
         if gap and gap[1] - gap[0] >= 4:  # instrumental: las flechas cruzan por el centro
@@ -1637,13 +1748,12 @@ class LyricsWindow(QWidget):
             r = diag * (0.05 + 0.95 * e) / 2
             p.drawEllipse(QPointF(w / 2, h / 2), r, r)
 
-    def _kinetic(self, p, pos, now, w, h, gap, hero):
+    def _kinetic(self, p, pos, now, w, h, gap):
         """Latido: la línea que suena, blanca, gigante y abajo a la izquierda; la anterior encima, tenue."""
         idx = self.line_index(pos)
         words = [x.upper() for x in lyrics.words(self.lines[idx][1])] if idx >= 0 else []
         if gap or not words:
-            if not hero:
-                self._message(p, "♪", rgb=(255, 255, 255))
+            self._message(p, "♪", rgb=(255, 255, 255))
             return
         start = self.lines[idx][0]
         if idx not in self.kin:  # efecto fijo por línea: un cambio de ambiente no la hace saltar

@@ -119,10 +119,10 @@ class TestClock(unittest.TestCase):
 class TestOffsets(unittest.TestCase):
     def test_limite_y_tope(self):
         o = lyrics.Offsets({})
-        o.add("k", 7)
-        self.assertEqual(o.get("k"), 5.0)
+        o.add("k", 75)
+        self.assertEqual(o.get("k"), 60.0)
         o.add("k", -0.25)
-        self.assertAlmostEqual(o.get("k"), 4.75)
+        self.assertAlmostEqual(o.get("k"), 59.75)
         for i in range(305):
             o.add(f"s{i}", 0.25)
         self.assertLessEqual(len(o.data), lyrics.Offsets.MAX)

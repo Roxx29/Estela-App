@@ -344,6 +344,59 @@ def _advance(st, pos, A, gap):
     return ph
 
 
+def _solo(win, st, p, s, w, h, avail, light, accent):
+    """Sin letra: la carátula hecha de granos, rodeada de un anillo de polvo cuyo radio sigue la música."""
+    side = min(0.30 * h, 0.28 * avail)
+    pm = s.cover(side)
+    got = st.get("solo_grains")
+    if got is None or got[0] != pm.cacheKey():
+        dpr = pm.devicePixelRatio()
+        c = QPixmap(pm.size())
+        c.setDevicePixelRatio(dpr)
+        c.fill(Qt.transparent)
+        img = pm.toImage()
+        rnd = random.Random(7)
+        q = QPainter(c)
+        q.setRenderHint(QPainter.Antialiasing)
+        q.setPen(Qt.NoPen)
+        half, step = side / 2, side / 62
+        for gy in range(63):
+            for gx in range(63):
+                x, y = gx * step + rnd.uniform(-1, 1), gy * step + rnd.uniform(-1, 1)
+                d = math.hypot(x - half, y - half) / half
+                if d > 1 or (d > 0.86 and rnd.random() < (d - 0.86) * 5):  # borde que se deshace
+                    continue
+                ix = min(img.width() - 1, max(0, int(x * dpr)))
+                iy = min(img.height() - 1, max(0, int(y * dpr)))
+                q.setBrush(img.pixelColor(ix, iy))
+                q.drawEllipse(QPointF(x, y), 0.78 * step, 0.78 * step)
+        q.end()
+        got = st["solo_grains"] = (pm.cacheKey(), c)
+    cx, cy, k = avail / 2, 0.25 * h, 1 + 0.02 * s.beat
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    vistas.blit(p, got[1], cx, cy, k, s.level)
+    n = 60 if light else 120  # anillo: cada rayo de granos sale tanto como su nivel
+    lv = s.levels(n // 2)
+    lv = lv + lv[::-1]  # simétrico: graves arriba, sin salto en la costura
+    near, far = [], []
+    for i in range(n):
+        a = -math.pi / 2 + 2 * math.pi * i / n
+        ca, sa = math.cos(a), math.sin(a)
+        r0, r1 = 0.58 * side, (0.60 + 0.24 * lv[i]) * side
+        for j in range(int((r1 - r0) / 5) + 1):
+            near.append(QPointF(cx + ca * (r0 + 5 * j), cy + sa * (r0 + 5 * j)))
+        far.append(QPointF(cx + ca * (r1 + 4), cy + sa * (r1 + 4)))
+    p.setRenderHint(QPainter.Antialiasing, not light)
+    p.setOpacity(s.level)
+    p.setPen(QPen(_c(color.mix(accent, dust.WARM, 0.35), 200), 2.6, Qt.SolidLine, Qt.RoundCap))
+    p.drawPoints(near)
+    p.setPen(QPen(_c(dust.WARM), 3.8, Qt.SolidLine, Qt.RoundCap))
+    p.drawPoints(far)
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "dust")
     light = win.quality.light
@@ -418,8 +471,15 @@ def paint(win, p, now, w, h):
         return
     times, ends = _ends(win, st)
     old, new = arc.pair(times, ends, pos)
+    s = vistas.solo(win, now)
+    if s:
+        _solo(win, st, p, s, w, h, avail, light, accent)
     if new >= 0:
+        p.save()
+        if s:  # la letra baja para dejar el círculo arriba
+            p.translate(0, 0.20 * h * s.level)
         _letters(win, st, p, now, pos, w, h, light, A, times, ends, old, new)
+        p.restore()
         if new + 1 < len(times) and pos > times[new + 1] - 1.0:  # prehornear la siguiente
             _prebake(win, st, new + 1, w, h, light)
     # delante: motas grandes desenfocadas (×1,3)

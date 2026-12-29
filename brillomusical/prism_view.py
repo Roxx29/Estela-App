@@ -290,7 +290,7 @@ def _line(win, st, idx, end, w, h, tints, spec, dpr):
     scale = [s * f for s, f in zip(scale, fit)]
     widths = [x * f for x, f in zip(widths, fit)]
     if rows is None:
-        rows = kinetic.wrap(widths, space, maxw)[:3]
+        rows = kinetic.wrap(widths, space, maxw)
     sx, sy = _pads(px)
     lh = prism.LH * px
     boxes = [None] * len(words)
@@ -433,6 +433,43 @@ def _motes(p, st, pos, w, h, avail, ox, oy, lift, s, bow, outro):
     p.setCompositionMode(QPainter.CompositionMode_SourceOver)
 
 
+def _pane(p, s, spec, w, h, avail, light):
+    """Modo sin letra: la carátula en una lámina de cristal donde cae el espectro, que se abre con la energía."""
+    side = round(min(0.3 * h, 0.3 * avail))
+    pm = s.cover(side)
+    d = side * (1 + 0.02 * s.beat)
+    cx, cy = 0.78 * avail, 0.27 * h
+    box = QRectF(cx - d / 2, cy - d / 2, d, d)
+    m = 0.06 * d
+    pane = box.adjusted(-m, -m, m, m)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.fillRect(pane, QColor(255, 255, 255, 34))
+    p.drawPixmap(box, pm, QRectF(pm.rect()))
+    n = len(spec)
+    spread = d * (0.35 + 0.65 * s.energy)
+    p.setCompositionMode(QPainter.CompositionMode_Plus)
+    for i, rgb in enumerate(spec):  # las bandas caen sobre el cristal, desde el lado del prisma
+        y = cy + (i - n / 2) * spread / n
+        g = QLinearGradient(pane.left(), 0, pane.right(), 0)
+        g.setColorAt(0, _c(rgb, 110))
+        g.setColorAt(1, _c(rgb, 0))
+        p.fillRect(QRectF(pane.left(), y, pane.width(), spread / n), g)
+    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    p.setPen(QPen(QColor(255, 255, 255, 170), max(1.0, 0.002 * h)))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(pane)
+    bars = n if light else 2 * n
+    step = pane.width() / bars
+    base = pane.bottom() + 0.11 * h
+    for i, v in enumerate(s.levels(bars)):  # el espectro como barras bajo la lámina
+        p.fillRect(QRectF(pane.left() + i * step, base - (0.006 + 0.085 * v) * h, 0.65 * step,
+                          (0.006 + 0.085 * v) * h), _c(spec[i * n // bars], 235))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "prism")
     light = win.quality.light
@@ -500,12 +537,22 @@ def paint(win, p, now, w, h):
         a_old, a_new = 0.0, a_new * sf
     if new < 0:
         return win._message(p, "♪", rgb=color.legible(acc, BG))
+    s = vistas.solo(win, now)
+    if s:  # el título baja un poco, bajo las barras
+        _pane(p, s, spec, w, h, avail, light)
+        p.save()
+        k = 1 - s.level * (1 - min(1.0, avail / (1.1 * h)))  # en vertical, además encoge
+        p.translate(avail / 2, (prism.TEXT_Y + s.level * ((prism.TEXT_Y + 0.07) - prism.TEXT_Y)) * h)
+        p.scale(k, k)
+        p.translate(-avail / 2, -prism.TEXT_Y * h)
     if old >= 0 and a_old > 0.004:
         Lo = _line(win, st, idx[old], ends[old], w, h, tints, spec, dpr)
         _draw_line(win, p, st, pos, Lo, acc, light, dpr, a_old, None, 1 - math.sqrt(a_old))
     Ln = _line(win, st, idx[new], ends[new], w, h, tints, spec, dpr)
     if a_new > 0.004:
         _draw_line(win, p, st, pos, Ln, acc, light, dpr, a_new, pos - t_in)
+    if s:
+        p.restore()
     p.setOpacity(1.0)
     budget = _warm(st, Ln, dpr, light, WARM)
     if budget and new + 1 < len(idx) and pos > times[new + 1] - 1.0:

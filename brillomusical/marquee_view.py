@@ -591,6 +591,36 @@ def _stage(win, p, S, now, pos, w, h, a, light):
     p.drawPixmap(QPointF(-m + dx * side, h - seats.height() / seats.devicePixelRatio() + m + dy * side), seats)
 
 
+def _solo(p, s, S, h, avail, light):
+    """Sin letra: póster de teatro en el cartel; su marco de bombillas se llena de abajo arriba con la energía."""
+    side = min(0.22 * h, 0.30 * avail)
+    pm = s.cover(round(side))
+    side *= 1 + 0.02 * s.beat
+    cx, cy = avail / 2, 0.31 * h
+    r = QRectF(cx - side / 2, cy - side / 2, side, side)
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.fillRect(r.adjusted(-0.012 * h, -0.012 * h, 0.012 * h, 0.012 * h), QColor(*WARM))
+    p.drawPixmap(r, pm, QRectF(pm.rect()))
+    on = S["on"]
+    size = 0.028 * h
+    ring = r.adjusted(-0.028 * h, -0.028 * h, 0.028 * h, 0.028 * h)
+    per = 6 if light else 11
+    pts = []
+    for k in range(per):
+        f = k / per
+        pts += [(ring.left() + f * ring.width(), ring.top()), (ring.right(), ring.top() + f * ring.height()),
+                (ring.right() - f * ring.width(), ring.bottom()), (ring.left(), ring.bottom() - f * ring.height())]
+    fill = 0.12 + 0.88 * min(1.0, s.energy + 0.25 * s.beat)
+    for x, y in pts:
+        d = (ring.bottom() - y) / ring.height()
+        p.setOpacity(s.level * (1.0 if d <= fill else 0.22))
+        half = size * (1.0 if d <= fill else 0.62)
+        p.drawPixmap(QRectF(x - half, y - half, 2 * half, 2 * half), on, QRectF(on.rect()))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "marquee")
     st["baked"], st["t_frame"] = 0, time.perf_counter()
@@ -628,6 +658,16 @@ def paint(win, p, now, w, h):
     if fade < 1:  # salto: sin línea vieja y la actual con un fundido de 0,12 s
         a_old, a_new = 0.0, a_new * fade
     full = marquee.allon(drop)
+    s = vistas.solo(win, now)
+    if s:  # póster arriba; el rótulo baja y se achica para caber debajo
+        _solo(p, s, S, h, avail, light)
+        k = 1 - 0.22 * s.level
+        mid = _layout(w, h, avail).center().y()
+        p.save()
+        p.translate(avail / 2, mid + (0.625 * h - mid) * s.level)
+        p.scale(k, k)
+        p.translate(-avail / 2, -mid)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
     if old >= 0 and a_old > 0.004 and lyrics.words(win.lines[old][1]):  # la vieja sube un poco y se apaga
         L = _line(win, st, old, w, h, c1, c2, light, dpr)
         _words(p, st, L, pos, a_old, None, 0.3 * L["px"] * effects.out_quint(1 - a_old), None, full, c1, light,
@@ -636,6 +676,8 @@ def paint(win, p, now, w, h):
         L = _line(win, st, new, w, h, c1, c2, light, dpr)
         sweep = None if light else (avail / 2, avail / 2, now - win.beat_t)
         _words(p, st, L, pos, a_new, pos - t_in, 0, sweep, full, c1, light, dpr)
+    if s:
+        p.restore()
     nxt = new + 1  # prehornear la siguiente línea con letra (saltando huecos instrumentales)
     while nxt < len(times) and not lyrics.words(win.lines[nxt][1]) and times[nxt] < pos + 1.0:
         nxt += 1

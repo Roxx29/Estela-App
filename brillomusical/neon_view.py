@@ -7,7 +7,7 @@ destello del suelo → motas delanteras. Momento firma del drop: «apagón y ree
 import math
 import zlib
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QLineF
 from PySide6.QtGui import (QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                            QRadialGradient)
 
@@ -433,6 +433,48 @@ def _prebake(win, st, L):
         word_pms(win, st, x, L["px"], L["tint"])
 
 
+def _solo(win, st, p, s, w, h, avail, light, base, second):
+    """Sin letra: la carátula en un marco de tubo (con reflejo) y una fila de tubos en el suelo."""
+    side = min(0.28 * h, 0.27 * avail)
+    pm = s.cover(side)
+    src = QRectF(pm.rect())
+    k = 1 + 0.025 * s.beat
+    cx, cy, hy = 0.17 * avail, 0.40 * h, neon.HORIZON * h
+    r = QRectF(cx - k * side / 2, cy - k * side / 2, k * side, k * side)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, not light)
+    p.setOpacity(s.level)
+    p.drawPixmap(r, pm, src)
+    frame = r.adjusted(-0.012 * h, -0.012 * h, 0.012 * h, 0.012 * h)
+    on = 0.45 + 0.55 * s.beat
+    p.setBrush(Qt.NoBrush)
+    for wd, a, rgb in ((0.022, 0.22, base), (0.009, 0.8, base), (0.003, 1.0, (255, 245, 245))):
+        p.setPen(QPen(_c(rgb), wd * h))
+        p.setOpacity(s.level * a * on)
+        p.drawRoundedRect(frame, 0.02 * h, 0.02 * h)
+    if not light:  # reflejo en el suelo mojado
+        p.save()
+        p.translate(0, 0.825 * h)
+        p.scale(1, -0.5)
+        for i in range(8):  # en franjas: el reflejo se apaga según baja
+            p.setOpacity(0.25 * s.level * (1 - i / 8))
+            p.drawPixmap(QRectF(r.x(), -(i + 1) * r.height() / 8, r.width(), r.height() / 8), pm,
+                         QRectF(0, src.height() * (7 - i) / 8, src.width(), src.height() / 8))
+        p.restore()
+    n = 12 if light else 24
+    step, foot = 0.88 * avail / n, hy + 0.17 * h
+    for i, lv in enumerate(s.levels(n)):
+        x = 0.06 * avail + (i + 0.5) * step
+        line = QLineF(x, foot, x, foot - (0.01 + 0.12 * lv) * h)
+        rgb = base if i % 2 == 0 else second
+        for wd, a, c in ((0.016, 0.22, rgb), (0.006, 0.95, rgb)):
+            p.setPen(QPen(_c(c), wd * h, Qt.SolidLine, Qt.RoundCap))
+            p.setOpacity(s.level * a * (0.5 + 0.5 * lv))
+            p.drawLine(line)
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "neon")
     st["baked"] = 0
@@ -531,6 +573,14 @@ def paint(win, p, now, w, h):
     for L, lv, vis, enter in lines:  # hornea antes del reflejo (la que suena, sí o sí)
         for x in L["words"]:
             word_pms(win, st, x, L["px"], L["tint"], force=L is Ln)
+    s = vistas.solo(win, now)
+    if s:
+        _solo(win, st, p, s, w, h, avail, light, base, st["second"])
+    p.save()
+    if s:  # el letrero se encoge hacia la derecha para dejar sitio a la carátula
+        k = 1 - 0.32 * s.level
+        p.translate(avail * (1 - k), neon.HORIZON * h * (1 - k))
+        p.scale(k, k)
     _reflection(win, st, p, lines, w, h, pos, now, light)
     sw = neon.sweep(dt)
     if sw and st.get("glow") is not None:  # el suelo devuelve un destello que viaja de izquierda a derecha
@@ -541,6 +591,7 @@ def paint(win, p, now, w, h):
         p.setOpacity(1.0)
     for L, lv, vis, enter in lines:
         _draw_line(win, st, p, L, lv, vis, enter, beat, boost, light, L is Ln, pos, 0.0 if L is Ln else ghost)
+    p.restore()
     _motes(st, p, w, h, pos, A, level, light, cam)
     if new + 1 < len(times) and pos > times[new + 1] - 1.0 and lyrics.words(win.lines[new + 1][1]):
         _prebake(win, st, _line(win, st, new + 1, w, h, avail, base, dpr))

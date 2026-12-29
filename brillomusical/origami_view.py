@@ -8,7 +8,8 @@ fotograma y la línea siguiente se prehornea con lo que sobre.
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap, QPolygonF, QRadialGradient, QTransform
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPixmap, QPolygonF, QRadialGradient,
+                           QTransform)
 
 from . import arc, color, kinetic, origami, vistas
 from .effects import bump, jit, smooth
@@ -497,6 +498,46 @@ def _prebake(st, L, light, dpr, pal):
         _card(st, first["text"], L["px"], L["face"], light, dpr)
 
 
+def _solo(p, s, w, h, avail, pal, light):
+    """Sin letra: carátula en una tarjeta de papel con la esquina doblada y detrás un abanico de tiras plegadas."""
+    side = min(0.27 * h, 0.30 * avail)
+    pm = s.cover(round(side))
+    k = 1 + 0.02 * s.beat
+    side *= k
+    cx, cy = avail / 2, 0.24 * h
+    p.save()
+    p.setPen(Qt.NoPen)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setOpacity(s.level)
+    n = 11 if light else 22
+    spread = math.radians(100 + 130 * s.energy)
+    base_y = cy + 0.30 * side
+    for i, v in enumerate(s.levels(n)):  # abanico: más energía, más abierto; cada tira crece con su nivel
+        a0 = -math.pi / 2 - spread / 2 + spread * i / n
+        a1 = a0 + spread / n
+        r = side * (0.78 + 0.42 * v)
+        am = (a0 + a1) / 2
+        tip = (cx + r * 1.04 * math.cos(am), base_y + r * 1.04 * math.sin(am))
+        for edge, shade in ((a0, 0.12), (a1, -0.28)):  # dos caras: el pliegue
+            _poly(p, [(cx, base_y), (cx + r * math.cos(edge), base_y + r * math.sin(edge)), tip],
+                  _shade(pal["v1"] if i % 2 else pal["sung"], shade), 235)
+    m, ear = 0.055 * side, 0.17 * side
+    x0, y0 = cx - side / 2 - m, cy - side / 2 - m
+    x1, y1 = cx + side / 2 + m, cy + side / 2 + m
+    _poly(p, [(x0 + 5, y0 + 7), (x1 + 5, y0 + 7), (x1 + 5, y1 + 7), (x0 + 5, y1 + 7)], BLACK, 90)
+    _poly(p, [(x0, y0), (x1 - ear, y0), (x1, y0 + ear), (x1, y1), (x0, y1)], pal["sung"])
+    p.save()
+    clip = QPainterPath()
+    clip.addPolygon(QPolygonF([QPointF(cx - side / 2, cy - side / 2), QPointF(x1 - ear - m * 0.4, cy - side / 2),
+                               QPointF(cx + side / 2, y0 + ear + m * 0.4), QPointF(cx + side / 2, cy + side / 2),
+                               QPointF(cx - side / 2, cy + side / 2)]))
+    p.setClipPath(clip)
+    p.drawPixmap(QRectF(cx - side / 2, cy - side / 2, side, side), pm, QRectF(pm.rect()))
+    p.restore()
+    _poly(p, [(x1 - ear, y0), (x1 - ear, y0 + ear), (x1, y0 + ear)], _shade(pal["sung"], -0.22))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "origami")
     st["baked"] = st["cbaked"] = 0
@@ -542,6 +583,9 @@ def paint(win, p, now, w, h):
                                 max(c["y"] for c in cs) - min(c["y"] for c in cs) + ch + 80)
     vistas.blit(p, st["veil"], avail / 2, origami.CENTER * h, max(1.0, Ln["rows_h"] / (0.30 * h)),
                 min(1.0, 0.45 + 0.25 * A.lift))
+    s = vistas.solo(win, now)
+    if s:
+        _solo(p, s, w, h, avail, pal, light)
     if o >= 0:
         Lo = _line(win, st, idxs[o], w, h, pal, dpr)
         _old_line(st, p, Lo, a_old, pos, light, dpr, pal)

@@ -740,6 +740,45 @@ def _cross(win, st, pos):
             "t_in": t_in, "flash": new in flashes and new > 0}
 
 
+def _solo(p, s, h, avail, rgb, light):
+    """Sin letra: carátula redonda en un claro de las nubes; a los lados, cortinas de lluvia según los niveles."""
+    side = min(0.26 * h, 0.30 * avail)
+    pm = s.cover(round(side))
+    r = side / 2 * (1 + 0.025 * s.beat)
+    cx, cy = avail / 2, 0.23 * h
+    p.save()
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.setPen(Qt.NoPen)
+    g = QRadialGradient(cx, cy, 2.1 * r)  # el claro
+    g.setColorAt(0.4, QColor(*color.mix(rgb, WHITE, 0.4), 150))
+    g.setColorAt(1, QColor(*rgb, 0))
+    p.setBrush(g)
+    p.drawEllipse(QPointF(cx, cy), 2.1 * r, 2.1 * r)
+    n = 6 if light else 12
+    step = min(0.022 * h, (avail / 2 - 1.3 * r) / n)
+    top = cy - 0.8 * r
+    for i, v in enumerate(s.levels(n)):
+        tall = (0.02 + 0.24 * v) * h
+        for sign in (-1, 1):
+            x = cx + sign * (1.3 * r + i * step)
+            line = QLinearGradient(0, top, 0, top + tall)
+            line.setColorAt(0, QColor(*rgb, 0))
+            line.setColorAt(1, QColor(*color.mix(rgb, WHITE, 0.55), 230))
+            p.setPen(QPen(line, max(1.5, 0.004 * h), Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x, top), QPointF(x - 0.12 * tall, top + tall))
+    clip = QPainterPath()
+    clip.addEllipse(QPointF(cx, cy), r, r)
+    p.save()
+    p.setClipPath(clip)
+    p.drawPixmap(QRectF(cx - r, cy - r, 2 * r, 2 * r), pm, QRectF(pm.rect()))
+    p.restore()
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(*color.mix(rgb, WHITE, 0.6), 220), max(2.0, 0.005 * h)))
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "storm")
     st["baked"] = 0
@@ -871,6 +910,9 @@ def paint(win, p, now, w, h):
         if text is not None:
             p.setOpacity(sc["veil"])
             p.drawPixmap(0, 0, s["veil"])
+    s = vistas.solo(win, now)
+    if s:
+        _solo(p, s, h, w - win.reserved, glow, light)
     _text(win, st, p, now, w, h, c1, c2, light, dpr, cx)
     if not light:
         _rain(p, st, w, h, 1, (0.25 + 0.75 * sc["pour"]) * dens)

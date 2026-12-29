@@ -560,6 +560,51 @@ def _prebake(win, st, li, lf, pos, w, h, acc, acc2, dpr):
             _pm(st, L, i, dpr, force=False)
 
 
+def _solo(win, st, p, s, h, avail, light, acc, acc2):
+    """Sin letra: foto pegada con celo en un marco de tiza y barras de tiza sobre la repisa."""
+    side = min(0.28 * h, 0.27 * avail)
+    pm = s.cover(side)
+    cx, cy, k = 0.81 * avail, 0.29 * h, 1 + 0.02 * s.beat
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, not light)
+    p.setOpacity(s.level)
+    p.translate(cx, cy)
+    p.rotate(2.5)
+    b = 0.045 * side
+    p.fillRect(QRectF(-side / 2 - b, -side / 2 - b, side + 2 * b, side + 2 * b), QColor(228, 226, 216))
+    p.drawPixmap(QRectF(-k * side / 2, -k * side / 2, k * side, k * side), pm, QRectF(pm.rect()))
+    for x, ang in ((-side / 2, -42), (side / 2, 42)):  # celo
+        p.save()
+        p.translate(x, -side / 2)
+        p.rotate(ang)
+        p.fillRect(QRectF(-0.15 * side, -0.04 * side, 0.30 * side, 0.08 * side), QColor(240, 232, 190, 140))
+        p.restore()
+    p.rotate(-2.5)
+    p.setPen(_pen(st, chalk.CHALK, 0.006 * h))
+    o = side / 2 + 2.4 * b
+    for i, (a, c) in enumerate(((QPointF(-o, -o), QPointF(o, -o)), (QPointF(o, -o), QPointF(o, o)),
+                                (QPointF(o, o), QPointF(-o, o)), (QPointF(-o, o), QPointF(-o, -o)))):
+        d = 4.0 * (1 if i % 2 else -1)  # trazo a mano: las esquinas se pasan un poco
+        p.drawLine(a * 1.03 + QPointF(d, -d), c * 1.03 - QPointF(d, -d))
+    p.translate(-cx, -cy)
+    n = 10 if light else 20
+    step, foot = 0.66 * avail / n, chalk.LEDGE * h - 0.02 * h
+    wd = 0.45 * step
+    for i, lv in enumerate(s.levels(n)):
+        x = 0.14 * avail + i * step
+        hh = (0.015 + 0.17 * lv) * h
+        rgb = (chalk.CHALK, acc, acc2)[i % 3]
+        p.setPen(_pen(st, rgb, 0.006 * h))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(x, foot - hh, wd, hh))
+        y = foot - 0.012 * h
+        while y > foot - hh + 0.006 * h:  # relleno rayado
+            p.drawLine(QPointF(x, y), QPointF(x + wd, y - 0.008 * h))
+            y -= 0.014 * h
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "chalk")
     st["baked"] = 0
@@ -625,6 +670,9 @@ def paint(win, p, now, w, h):
     if dark > 0.01:
         p.setOpacity(min(0.6, dark))
         p.fillRect(QRectF(0, 0, w, h), QColor(4, 6, 6))
+    s = vistas.solo(win, now)
+    if s:
+        _solo(win, st, p, s, h, avail, light, acc, acc2)
     ink = color.legible(acc, board)
     if vistas.status(win, p, ink) or not times:
         if not light:
@@ -638,6 +686,11 @@ def paint(win, p, now, w, h):
     Lo = _layout(win, st, idx[oi], w, h, acc, acc2, dpr) if oi >= 0 and ao > 0 else None
     Ln = _layout(win, st, idx[ni], w, h, acc, acc2, dpr)
     enter_t = arc.cross_start(ends[oi], times[ni]) + 0.05 if oi >= 0 else times[ni] - 0.25
+    p.save()
+    if s:  # el texto se arrima a la izquierda de la foto
+        k = 1 - 0.3 * s.level
+        p.translate(0, 0.47 * h * (1 - k))
+        p.scale(k, k)
     sig_pt = _signature(win, st, p, now, Ln, ni, pos, an, acc, acc2, light)
     if Lo:
         _erase_old(st, p, Lo, ao, pos - arc.cross_start(ends[oi], times[ni]), dpr, h, eraser, light)
@@ -645,6 +698,7 @@ def paint(win, p, now, w, h):
         _draw_line(st, p, Ln, pos, an, enter_t, dpr, acc, acc2, A.chorus)
         _motes(p, Ln, pos, h, 3 if light else 1)
         _writer(p, st, Ln, pos, an, now - win.beat_t, sig_pt)
+    p.restore()
     _prebake(win, st, ni, lf, pos, w, h, acc, acc2, dpr)
     if not light:
         _front(p, pos, A, avail, h, nx, ny)

@@ -611,6 +611,40 @@ def _rising(p, pos, cx, h, c2, light, sy):
     p.setPen(Qt.NoPen)
 
 
+def _solo(p, st, s, cx, h, avail, tones, light):
+    """Sin letra: carátula proyectada dentro del cono (teñida y con líneas de barrido) sobre anillos que suben."""
+    side = min(0.24 * h, 0.30 * avail)
+    pm = s.cover(round(side))
+    key = (pm.cacheKey(), tones[0])
+    if st.get("solo_key") != key:  # horneada: tinte y barrido
+        st["solo_key"], tinted = key, pm.copy()
+        q = QPainter(tinted)
+        r = QRectF(0, 0, side + 1, side + 1)
+        q.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+        q.fillRect(r, _c(tones[0], 45))
+        for y in range(0, round(side), 4):
+            q.fillRect(QRectF(0, y, side + 1, 1.5), _c(NIGHT, 70))
+        q.end()
+        st["solo_pm"] = tinted
+    tinted = st["solo_pm"]
+    side *= 1 + 0.025 * s.beat
+    cy = 0.68 * h
+    p.save()
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setBrush(Qt.NoBrush)
+    n = 4 if light else 8
+    for i, v in enumerate(s.levels(n)):  # anillos sobre el proyector: graves abajo
+        y = holo.EMITTER * h - (i + 0.5) * (side * 1.2 / n)
+        _ring(p, color.mix(tones[0], WHITE, 0.35), cx, y, side * (0.55 + 0.75 * v), s.level * (0.3 + 0.6 * v),
+              1.5 + 1.5 * v)
+    p.setOpacity(s.level * (0.94 + 0.06 * math.sin(s.pos * 17)))
+    r = QRectF(cx - side / 2, cy - side / 2, side, side)
+    p.drawPixmap(r, tinted, QRectF(tinted.rect()))
+    p.setPen(QPen(_c(color.mix(tones[0], WHITE, 0.5), 220), 1.5))
+    p.drawRect(r)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "hologram")
     st["baked"] = 0
@@ -659,6 +693,9 @@ def paint(win, p, now, w, h):
         return
     idx, times, ends = _filtered(win, st) if win.lines else ([], [], [])
     old, new, a_old, a_new, t_in = holo.lines_at(times, ends, pos)
+    s = vistas.solo(win, now)
+    if s:
+        _solo(p, st, s, cx, h, avail, tones, light)
     sf = arc.seek_fade(st, pos)
     if sf < 1:  # salto: sin línea vieja y la actual con un fundido corto
         a_old, a_new = 0.0, a_new * sf

@@ -616,6 +616,54 @@ def _prebake(win, st, L, ref):
         word_pm(win, st, x, ref)
 
 
+def _solo(win, st, p, s, w, h, view, light, accent):
+    """Sin letra: la carátula como cartel pegado con cinta y los rascacielos hechos vúmetro."""
+    avail = w - win.reserved
+    side = min(0.30 * h, 0.30 * avail)
+    pm = s.cover(side)
+    card = st.get("solo_card")
+    if card is None or card[0] != pm.cacheKey():
+        dpr, b = pm.devicePixelRatio(), 0.04 * side
+        full = side + 2 * b + 0.14 * side
+        c, q = _pixmap(full, full, dpr)
+        o = (full - side) / 2
+        q.fillRect(QRectF(o - b + 0.03 * side, o - b + 0.04 * side, side + 2 * b, side + 2 * b), QColor(0, 0, 0, 130))
+        q.fillRect(QRectF(o - b, o - b, side + 2 * b, side + 2 * b), QColor(240, 238, 232))
+        q.drawPixmap(QRectF(o, o, side, side), pm, QRectF(pm.rect()))
+        for x, ang in ((o, -40), (o + side, 40)):  # cinta en las esquinas de arriba
+            q.save()
+            q.translate(x, o)
+            q.rotate(ang)
+            q.fillRect(QRectF(-0.13 * side, -0.035 * side, 0.26 * side, 0.07 * side), QColor(215, 200, 150, 190))
+            q.restore()
+        q.end()
+        card = st["solo_card"] = (pm.cacheKey(), c)
+    cx, cy = 0.17 * avail, 0.38 * h
+    p.save()
+    n = 12 if light else 24  # vúmetro de ventanas en la línea de los tejados
+    step, ch = avail / n, 0.014 * h
+    cw = step * 0.55
+    for i, lv in enumerate(s.levels(n)):
+        x = i * step + (step - cw) / 2
+        for k in range(1 + int(lv * 11)):
+            p.setOpacity(s.level * (0.9 if k < 8 else 1.0))
+            p.fillRect(QRectF(x, view - 0.012 * h - (k + 1) * 1.6 * ch, cw, ch),
+                       _c(accent) if k >= 7 else QColor(255, 196, 96))
+    mist = st.get("mist")
+    if mist is not None and s.beat > 0.02 and not light:  # spray al golpe
+        p.setOpacity(0.7 * s.level * s.beat)
+        p.drawPixmap(QRectF(cx - side, cy - side, 2 * side, 2 * side), mist, QRectF(0, 0, 64, 64))
+    p.setOpacity(s.level)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
+    p.translate(cx, cy)
+    p.rotate(-3)
+    k = 1 + 0.025 * s.beat
+    p.scale(k, k)
+    vistas.blit(p, card[1], 0, 0, 1.0, s.level)
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "nyc")
     st["baked"] = 0
@@ -642,11 +690,14 @@ def paint(win, p, now, w, h):
     ws, starts, rects, t_next, line_start = L["ws"], L["starts"], L["rects"], L["t_next"], L["start"]
     view = h * (1 - BAND)
     top = nyc.hero([nyc.paren(x) for x in ws])
-    cx, cy, sc, others = nyc.camera(pos, starts, rects, t_next, w, view, top)
+    s = vistas.solo(win, now)
+    tw_ = w - s.level * (0.34 * (w - win.reserved) + win.reserved) if s else w  # sin letra: el texto, a la derecha
+    ox = w - tw_ - (s.level * win.reserved if s else 0.0)
+    cx, cy, sc, others = nyc.camera(pos, starts, rects, t_next, tw_, view, top)
     # la protagonista de la línea anterior (palabra 0) ya salió con su bloque: la cámara encuadra solo esta línea
     u = 1.0 if L["k"] > 0 and len(rects) > 1 else 0.0  # el enlace ya no se ve: el bloque viejo sale entero antes
     if u > 0:
-        bx_, by_, bs_, _ = nyc.camera(pos, starts[1:], rects[1:], t_next, w, view, top - 1)
+        bx_, by_, bs_, _ = nyc.camera(pos, starts[1:], rects[1:], t_next, tw_, view, top - 1)
         cx, cy = cx + (bx_ - cx) * u, cy + (by_ - cy) * u
         sc = math.exp(math.log(sc) + (math.log(bs_) - math.log(sc)) * u)
     lo = 1 if u > 0 else 0
@@ -668,9 +719,11 @@ def paint(win, p, now, w, h):
     rot = 0.8 * math.sin(pos * 0.17) if not light else 0.0
 
     def screen(ux, uy):
-        return w / 2 + (ux - cx) * sc, view / 2 + (uy - cy) * sc
+        return ox + tw_ / 2 + (ux - cx) * sc, view / 2 + (uy - cy) * sc
 
     _band(win, st, p, w, h, accent, L["nxt"], dpr)  # antes que la letra: los chorretones caen por encima
+    if s:
+        _solo(win, st, p, s, w, h, view, light, accent)
     r = rects[k]
     if drop_on and block > 0.01:  # nube de spray detrás de la placa activa
         x0, y0 = screen(r[0] - PAD, r[1] - PAD)
@@ -679,7 +732,7 @@ def paint(win, p, now, w, h):
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
-    p.translate(w / 2, view / 2)
+    p.translate(ox + tw_ / 2, view / 2)
     p.rotate(rot)
     p.scale(sc, sc)
     p.translate(-cx, -cy)

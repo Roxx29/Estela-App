@@ -556,7 +556,7 @@ def _line(win, st, idx, w, h, tones):
 
 
 def _greedy(widths, space, maxw):
-    """Reparto en filas cuando no cabe en 2 (letra ya al mínimo): como mucho 4."""
+    """Reparto en filas cuando no cabe en 2 (letra ya al mínimo): las que hagan falta, sin perder palabras."""
     rows, cur, x = [], [], 0.0
     for i, ww in enumerate(widths):
         if cur and x + space + ww > maxw:
@@ -564,7 +564,7 @@ def _greedy(widths, space, maxw):
             cur, x = [], 0.0
         x += (space if cur else 0) + ww
         cur.append(i)
-    return (rows + [cur] if cur else rows)[:4]
+    return rows + [cur] if cur else rows
 
 
 def _blit(p, pm, rect, a):
@@ -666,6 +666,45 @@ def _sun(win, st, p, get, now, pos, moon, L, alpha, sc, dz, light, tones):
     p.setOpacity(1.0)
 
 
+def _cover_moon(win, st, p, s, get, now, N, sc, dz, w, h, avail, light, tones):
+    """Modo sin letra: la carátula es la luna (un 20 % más oscura), con su corona y rayos según la música."""
+    side = round(min(0.34 * h, 0.3 * avail))
+    pm = st.get("moon_pm")
+    cov = s.cover(side)
+    if pm is None or st.get("moon_key") != cov.cacheKey():
+        st["moon_key"], dpr = cov.cacheKey(), cov.devicePixelRatio()
+        pm, q = _pixmap(side, side, dpr)
+        path = QPainterPath()
+        path.addEllipse(QRectF(0, 0, side, side))
+        q.setClipPath(path)
+        q.drawPixmap(QRectF(0, 0, side, side), cov, QRectF(cov.rect()))
+        q.fillRect(QRectF(0, 0, side, side), _c((0, 0, 0), 51))
+        q.end()
+        st["moon_pm"] = pm
+    cx, cy, r = avail / 2, 0.3 * h, side / 2
+    n = 36 if light else 72
+    levels = s.levels(n // 2)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setOpacity(s.level)
+    p.setPen(QPen(_c(color.mix(tones[0], WHITE, 0.35), 190), max(1.5, 0.004 * h), Qt.SolidLine, Qt.RoundCap))
+    for k in range(n):  # espejo izquierda/derecha, graves abajo
+        ang = math.pi / 2 + (k + 0.5) / n * math.tau
+        v = levels[min(k, n - 1 - k)]
+        c, d = math.cos(ang), math.sin(ang)
+        a, b = 1.06 * r, (1.12 + 0.55 * v) * r
+        p.drawLine(QPointF(cx + a * c, cy + a * d), QPointF(cx + b * c, cy + b * d))
+    p.restore()
+    if N is not None:
+        _sun(win, st, p, get, now, s.pos, (cx, cy, r), N, s.level, sc, dz, light, tones)
+    d = r * (1 + 0.025 * s.beat) * sc["scale"]
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    _blit(p, pm, QRectF(cx - d, cy - d, 2 * d, 2 * d), s.level)
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "eclipse")
     st["baked"], st["h"] = 0, h
@@ -708,6 +747,10 @@ def paint(win, p, now, w, h):
         p.drawPixmap(0, 0, veil)
     # la luna: viaja de la última palabra de la vieja a la nueva sin apagarse; tras un silencio entra deslizándose
     # desde la izquierda con la nueva, y si no hay nueva se va con la vieja
+    s = vistas.solo(win, now)
+    moon_a = 1 - s.level if s else 1.0  # sin letra, la luna que sigue las palabras cede a la carátula
+    if s:
+        _cover_moon(win, st, p, s, get, now, N, sc, dz, w, h, avail, light, tones)
     prev = None
     if N is not None and old >= 0 and fade >= 1 and lyrics.words(win.lines[old][1]):
         P = _line(win, st, old, w, h, tones)
@@ -719,14 +762,19 @@ def paint(win, p, now, w, h):
         t0 = arc.cross_start(ends[old], times[new]) if old >= 0 else N["start"] - 0.3
     if prev is not None:
         moon = ecl.follow(pos, N["times"], N["centers"], N["radii"], t0, prev)
-        _sun(win, st, p, get, now, pos, moon, N, ma, sc, dz, light, tones)
+        _sun(win, st, p, get, now, pos, moon, N, ma * moon_a, sc, dz, light, tones)
     elif O is not None:
         moon = ecl.follow(pos, O["times"], O["centers"], O["radii"], O["times"][0])
-        _sun(win, st, p, get, now, pos, moon, O, a_old, sc, dz, light, tones)
+        _sun(win, st, p, get, now, pos, moon, O, a_old * moon_a, sc, dz, light, tones)
+    if s:  # el título baja bajo la carátula
+        p.save()
+        p.translate(0, s.level * (0.66 - ecl.TEXT_Y) * h)
     if O is not None:
         _words(win, p, st, O, pos, a_old, dpr, light, tones, rise=ecl.leave_rise(a_old), entering=False, live=False)
     if N is not None and a_new > 0.004:
         _words(win, p, st, N, pos, a_new, dpr, light, tones)
+    if s:
+        p.restore()
     p.setOpacity(1.0)
     if new + 1 < len(times) and lyrics.words(win.lines[new + 1][1]):
         _prebake(st, _line(win, st, new + 1, w, h, tones), pos, dpr)

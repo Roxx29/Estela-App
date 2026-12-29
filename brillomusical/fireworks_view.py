@@ -630,6 +630,39 @@ def _prebake(win, st, i, w, h, c, dpr):
     return True
 
 
+def _solo(p, s, h, avail, c, light):
+    """Sin letra: carátula redonda en el centro de un estallido; los rayos son el visualizador."""
+    side = min(0.24 * h, 0.30 * avail)
+    pm = s.cover(round(side))
+    r = side / 2 * (1 + 0.025 * s.beat)
+    cx, cy = avail / 2, 0.22 * h
+    p.save()
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    n = 24 if light else 48
+    lv = s.levels(n // 2)
+    lv = lv + lv[::-1]  # simétrico
+    for i, v in enumerate(lv):
+        a = math.pi / 2 + 2 * math.pi * (i + 0.5) / n
+        ex, ey = math.cos(a), math.sin(a)
+        r0, r1 = r * 1.10, r * 1.10 + (0.008 + 0.085 * v) * h
+        rgb = c[2] if i % 2 else c[0]
+        p.setPen(QPen(QColor(*rgb, 170), max(1.0, 0.0035 * h), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(cx + r0 * ex, cy + r0 * ey), QPointF(cx + r1 * ex, cy + r1 * ey))
+        p.setPen(QPen(QColor(*color.mix(rgb, WHITE, 0.6)), max(2.0, 0.008 * h), Qt.SolidLine, Qt.RoundCap))
+        p.drawPoint(QPointF(cx + (r1 + 0.008 * h) * ex, cy + (r1 + 0.008 * h) * ey))
+    clip = QPainterPath()
+    clip.addEllipse(QPointF(cx, cy), r, r)
+    p.save()
+    p.setClipPath(clip)
+    p.drawPixmap(QRectF(cx - r, cy - r, 2 * r, 2 * r), pm, QRectF(pm.rect()))
+    p.restore()
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(*c[2]), max(2.0, 0.006 * h)))
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "fireworks")
     light = win.quality.light
@@ -701,8 +734,12 @@ def paint(win, p, now, w, h):
         p.setOpacity(fw.fade(age, 0.9) * min(1.0, age * 12 + (n == 99)) * 0.75 * power)
         half = halo.width() / dpr / 2
         p.drawPixmap(QPointF(x - half, y - half), halo)
+    s = vistas.solo(win, now)
+    low = 0.14 * h * s.level if s else 0.0  # sin letra: el título baja y deja sitio a la carátula
+    p.translate(0, low)
     _sparks(st, p, h, bursts, light, dpr, band)
     _rockets(st, p, h, ([L] if L else []) + upcoming, pos, light, dpr, band)
+    p.translate(0, -low)
     for shell in fw.SHELLS:
         _palm(win, st, p, now, w, h, light, dpr, band, strength, shell)
     ph = fw.palm_phase(dt)
@@ -768,6 +805,9 @@ def paint(win, p, now, w, h):
         return
     if new < 0:
         return win._message(p, "♪", rgb=message)
+    if s:
+        _solo(p, s, h, w - win.reserved, c, light)
+        p.translate(0, low)
     if not light and (L or Lo):
         p.setOpacity(min(1.0, 0.30 + 0.25 * a.lift) * max(a_new if L else 0.0, a_old if Lo else 0.0))
         p.drawPixmap(0, 0, S["veil"])
@@ -777,4 +817,6 @@ def paint(win, p, now, w, h):
     if L and a_new > 0.003:
         t_in = arc.cross_start(ends[new - 1], times[new]) + 0.08 if new > 0 else times[new] - 0.3
         _words(win, st, p, pos, L, a_new, pos - t_in, dpr)
+    if s:
+        p.translate(0, -low)
     p.setOpacity(1.0)
