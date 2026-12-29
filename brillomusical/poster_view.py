@@ -288,6 +288,28 @@ def _palette(st, rgb):
     return pal
 
 
+def _solo(win, p, s, h, avail, right, light, pal):
+    """Sin letra: la carátula es un bloque de la retícula y 12 bloques planos marcan la música en el pie."""
+    side = min(0.42 * h, right - 0.62 * avail)
+    pm = s.cover(side)
+    cy, k = 0.43 * h, 1 + 0.02 * s.beat
+    r = QRectF(right - side, cy - side / 2, side, side)
+    p.save()
+    p.setOpacity(s.level)
+    b = 0.012 * h
+    p.fillRect(r.adjusted(-b, -b, b, b), _c(pal["ink"]))
+    c = r.center()
+    p.drawPixmap(QRectF(c.x() - k * side / 2, c.y() - k * side / 2, k * side, k * side), pm, QRectF(pm.rect()))
+    n = 6 if light else 12
+    cols_, cw, gut, left, right_ = poster.grid(win.width(), h, win.reserved)
+    step = (right_ - left + gut) / n
+    for i, lv in enumerate(s.levels(n)):
+        hh = (0.012 + 0.11 * lv) * h
+        p.fillRect(QRectF(left + i * step, 0.975 * h - hh, step - gut, hh), _c(pal["sec"] if i % 4 == 0 else pal["ink"]))
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, KEY)
     st["baked"] = 0
@@ -319,7 +341,8 @@ def paint(win, p, now, w, h):
     else:
         vistas.blit(p, st["far"], w / 2 + 0.28 * dx, h / 2 + 0.28 * dy, min(1.04, zoom), 1.0)
 
-    quiet = not win.snap or win.snap["ad"] or not win.lines or win.in_gap()
+    s = vistas.solo(win, now)
+    quiet = not win.snap or win.snap["ad"] or not win.lines or (win.in_gap() and not s)
     words, voices, flat, nl, times, ends = _model(win, st) if win.lines else ([], [], [], [], [], [])
     if not nl:
         quiet = True
@@ -481,7 +504,13 @@ def paint(win, p, now, w, h):
     y_top = base - max(fm.ascent() for fm in fms)  # máscara a la altura de la letra (con tildes), no del pixmap
     y_bot = base + max(fm.descent() for fm in fms)
     D = y_bot - y_top
+    k_solo = 1.0
+    if s:  # la palabra grande cede el ancho de la carátula
+        _solo(win, p, s, h, avail, right, light, pal)
+        k_solo = 1 - 0.42 * s.level
     p.save()
+    p.translate(left * (1 - k_solo), base * (1 - k_solo))
+    p.scale(k_solo, k_solo)
     p.setClipRect(QRectF(left - 0.05 * h, y_top, w, D))
     if pbig and not pending and age < poster.EXIT:
         k = poster.leave(age)
@@ -514,7 +543,7 @@ def paint(win, p, now, w, h):
     rt = max(2.0, 0.003 * h)
     p.fillRect(QRectF(left, ry, right - left, rt), _c(ink))
     if not pending:
-        bw = (box[2] - box[0]) * poster.progress(flat, pos)
+        bw = (box[2] - box[0]) * k_solo * poster.progress(flat, pos)
         p.fillRect(QRectF(left, ry + rt - 0.012 * h, bw, 0.012 * h), _c(ink))
     if snap.get("title"):
         _draw(p, _bake(win, st, snap["title"], "bold", fpx, ink), left, fy)

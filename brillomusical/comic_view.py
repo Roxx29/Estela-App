@@ -808,6 +808,44 @@ def _star(radius, fill, core, text, dpr, seed):
     return pm
 
 
+def _solo_spot(s, w, h, avail):
+    """(lado, centro de la carátula, centro del bocadillo, ancho máximo del bocadillo): al lado; estrecho, debajo."""
+    if avail >= 1.2 * h:
+        return min(0.36 * h, 0.30 * avail), (0.19 * avail, 0.40 * h), (0.645 * avail, CY * h), 0.66 * avail
+    return min(0.30 * h, 0.30 * avail), (0.5 * avail, 0.21 * h), (0.5 * avail, 0.57 * h), 0.92 * avail
+
+
+def _solo(p, s, side, cx, cy, h, T, light):
+    """Sin letra: carátula en una viñeta girada con líneas cinéticas que crecen con la música."""
+    pm = s.cover(round(side))
+    side *= 1 + 0.025 * s.beat
+    p.save()
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.translate(cx, cy)
+    n = 20 if light else 40
+    r0 = side * 0.76
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(*CREAM, 210))
+    for i, v in enumerate(s.levels(n)):
+        a = 2 * math.pi * ((i * 7) % n + 0.5) / n  # repartidos: graves y agudos salteados
+        r1 = r0 + (0.02 + 0.13 * v) * h
+        half = 0.022
+        p.drawPolygon(_poly(((r0 * math.cos(a), r0 * math.sin(a)),
+                             (r1 * math.cos(a - half), r1 * math.sin(a - half)),
+                             (r1 * math.cos(a + half), r1 * math.sin(a + half)))))
+    p.rotate(-4)
+    m = 0.04 * side
+    r = QRectF(-side / 2, -side / 2, side, side)
+    p.fillRect(r.adjusted(-m + 7, -m + 9, m + 7, m + 9), QColor(*INK))
+    p.fillRect(r.adjusted(-m, -m, m, m), QColor(*CREAM))
+    p.drawPixmap(r, pm, QRectF(pm.rect()))
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(*BLACK), max(3.0, 0.028 * side), Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
+    p.drawRect(r)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "comic")
     st["baked"] = 0
@@ -854,6 +892,15 @@ def paint(win, p, now, w, h):
         _drop_scene(p, st, dage, w, h, word_xy, light, T)
     if not light and "glow" in st and Ln is not None:  # luz del acento detrás del bocadillo
         vistas.blit(p, st["glow"], cx, cy, 1.0, (0.30 + 0.40 * a.lift + 0.10 * a.beat) * (1 - 0.6 * a.outro) * a_new)
+    s = vistas.solo(win, now)
+    fit = 1.0  # sin letra: el bocadillo se aparta de la carátula y, si hace falta, se achica
+    if s:
+        side, (vx, vy), (bx_, by_), room = _solo_spot(s, w, h, avail)
+        _solo(p, s, side, vx, vy, h, T, light)
+        if Ln is not None:
+            fit = 1 - (1 - min(1.0, room / Ln["pw"])) * s.level
+        cx += round((bx_ - cx) * s.level)
+        cy += round((by_ - cy) * s.level)
     if new < 0:
         win._message(p, "♪", rgb=message)
     else:
@@ -861,13 +908,13 @@ def paint(win, p, now, w, h):
             Lo = _line(win, st, idx[old], ends[old], w, h, T, light, dpr)
             k = 1 - math.sqrt(a_old)
             p.setRenderHint(QPainter.SmoothPixmapTransform, False)
-            _bubble(p, Lo, cx - k * 0.30 * avail, cy, pos, 1 - 0.06 * k, 0.0 if light else -6 * k, a_old)
+            _bubble(p, Lo, cx - k * 0.30 * avail, cy, pos, fit * (1 - 0.06 * k), 0.0 if light else -6 * k, a_old)
         if Ln is not None:
             age = pos - t_in
-            s, turn = comic.stamp(age)
-            settled = s == 1.0 and not turn
+            pop, turn = comic.stamp(age)
+            settled = pop * fit == 1.0 and not turn
             p.setRenderHint(QPainter.SmoothPixmapTransform, not light and settled)
-            _bubble(p, Ln, cx, cy, pos, s, 0.0 if light else turn * (1 if Ln["deg"] > 0 else -1), a_new,
+            _bubble(p, Ln, cx, cy, pos, pop * fit, 0.0 if light else turn * (1 if Ln["deg"] > 0 else -1), a_new,
                     age if age < 1.0 else None, a.beat * (0.4 + 0.6 * a.lift))
         if new + 1 < len(idx) and pos > times[new + 1] - 1.0:  # prehornea la siguiente con lo que sobre
             _line(win, st, idx[new + 1], ends[new + 1], w, h, T, light, dpr, force=False)

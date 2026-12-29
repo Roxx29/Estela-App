@@ -724,6 +724,54 @@ def _scenery(win, p, st, now, pos, w, h, light, accent, A, age):
     p.drawPixmap(0, 0, st["frame"])
 
 
+def _sheet_art(p, s, accent, w, h, avail, light):
+    """Modo sin letra: la carátula en una lámina adjunta (tinta azul, marcas y cotas) y un osciloscopio."""
+    side = round(min(0.28 * h, 0.27 * avail))
+    pm = s.cover(side)
+    d = side * (1 + 0.02 * s.beat)
+    cx, cy = 0.8 * avail, 0.31 * h
+    box = QRectF(cx - d / 2, cy - d / 2, d, d)
+    m = 0.06 * d
+    paper = box.adjusted(-m, -m, m, m)
+    ink = _c(bp.INK)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.fillRect(paper.translated(5, 8), QColor(0, 0, 0, 90))
+    p.fillRect(paper, _c(bp.BG))
+    p.drawPixmap(box, pm, QRectF(pm.rect()))
+    p.fillRect(box, _c(bp.BG, 77))  # 30 % de azul
+    p.setPen(QPen(ink, 1.3))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(paper)
+    for x in (paper.left(), paper.right()):  # marcas de registro
+        for y in (paper.top(), paper.bottom()):
+            p.drawLine(QPointF(x - m, y), QPointF(x + m, y))
+            p.drawLine(QPointF(x, y - m), QPointF(x, y + m))
+    p.setPen(QPen(_c(accent), 1.3))
+    ydim, xdim = paper.top() - 1.8 * m, paper.right() + 1.8 * m
+    for a, b in ((QPointF(box.left(), ydim), QPointF(box.right(), ydim)),
+                 (QPointF(xdim, box.top()), QPointF(xdim, box.bottom()))):
+        p.drawLine(a, b)
+        for end in (a, b):
+            p.drawLine(end + QPointF(-4, 4), end + QPointF(4, -4))
+    n = 48 if light else 96  # osciloscopio sobre la cuadrícula, bajo el título
+    x0, x1, mid = 0.07 * avail, 0.6 * avail, 0.74 * h
+    levels = s.levels(n // 4)
+    pts = []
+    for i in range(n + 1):
+        u = i / n
+        v = levels[min(len(levels) - 1, int(u * len(levels)))]
+        env = math.sin(math.pi * u) ** 0.5
+        pts.append(QPointF(x0 + (x1 - x0) * u, mid - 0.085 * h * v * env * math.sin(u * n * 0.55 - 7 * s.pos)))
+    p.setPen(QPen(_c(bp.INK, 90), 1, Qt.DashLine))
+    p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
+    p.setPen(QPen(ink, max(1.5, 0.003 * h)))
+    p.drawPolyline(QPolygonF(pts))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "blueprint")
     light = win.quality.light
@@ -759,6 +807,15 @@ def paint(win, p, now, w, h):
         a_old, a_new = 0.0, a_new * sf
     p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
     p.setRenderHint(QPainter.Antialiasing, not light)
+    s = vistas.solo(win, now)
+    if s:  # el título se aparta a la izquierda (y encoge) para dejar la lámina
+        _sheet_art(p, s, accent, w, h, avail, light)
+        p.save()
+        left = 0.8 * avail - 0.62 * min(0.28 * h, 0.27 * avail)
+        k = 1 - s.level * (1 - min(0.8, (left - 0.42 * avail) / (0.42 * avail)))
+        p.translate(avail * (0.5 - 0.1 * s.level), bp.TEXT_Y * h)
+        p.scale(k, k)
+        p.translate(-avail / 2, -bp.TEXT_Y * h)
     L = _line(win, st, idx[new], ends[new], w, h, dpr)
     tint = accent2 if L["v2"] else accent
     front = None
@@ -796,5 +853,7 @@ def paint(win, p, now, w, h):
     cur = [(L, ("side",))]
     if new + 1 < len(idx) and pos > times[new + 1] - 1.0:
         cur.insert(0, (_line(win, st, idx[new + 1], ends[new + 1], w, h, dpr), ("ghost", "ink")))
+    if s:
+        p.restore()
     _warm(st, cur, dpr, light, tint)
     p.setOpacity(1.0)

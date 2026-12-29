@@ -59,7 +59,7 @@ class Clock:
 class Offsets:
     """Desfase manual de la letra por canción (segundos, + = la letra va antes)."""
     MAX = 300
-    LIMIT = 5.0
+    LIMIT = 60.0  # versiones en directo o remezclas con otra entrada
 
     def __init__(self, data):
         self.data = dict(data or {})

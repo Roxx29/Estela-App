@@ -497,6 +497,68 @@ def _flakes(win, st, p, now, pos, w, h, A, light, cam):
         p.drawPixmap(QRectF(px - s, py - s, 2 * s, 2 * s), dot, QRectF(0, 0, 32, 32))
 
 
+def _solo(win, st, p, s, w, h, avail, light, tones):
+    """Sin letra: la carátula es la luna (halo y reflejo) y unas cortinas suben desde el lago con la música."""
+    side = min(0.26 * h, 0.28 * avail)
+    pm = s.cover(side)
+    got = st.get("solo_moon")
+    if got is None or got[0] != (pm.cacheKey(), tones[0]):
+        dpr = pm.devicePixelRatio()
+
+        def canvas(a, b):
+            c = QPixmap(round(a * dpr), round(b * dpr))
+            c.setDevicePixelRatio(dpr)
+            c.fill(Qt.transparent)
+            return c
+
+        moon = canvas(side, side)
+        q = QPainter(moon)
+        q.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath()
+        path.addEllipse(QRectF(0, 0, side, side))
+        q.setClipPath(path)
+        q.drawPixmap(QRectF(0, 0, side, side), pm, QRectF(pm.rect()))
+        q.end()
+        halo = canvas(2 * side, 2 * side)
+        q = QPainter(halo)
+        g = QRadialGradient(QPointF(side, side), side)
+        g.setColorAt(0.45, _c(tones[0], 150))
+        g.setColorAt(1, _c(tones[0], 0))
+        q.fillRect(QRectF(0, 0, 2 * side, 2 * side), g)
+        q.end()
+        curtain = canvas(40, 200)
+        q = QPainter(curtain)
+        g = QLinearGradient(QPointF(0, 0), QPointF(0, 200))
+        g.setColorAt(0, _c(tones[0], 0))
+        g.setColorAt(0.75, _c(tones[0], 150))
+        g.setColorAt(1, _c(tones[0], 40))
+        for k in range(1, 21, 2):  # bordes suaves: franjas cada vez más estrechas
+            q.setOpacity(0.2)
+            q.fillRect(QRectF(k, 0, 40 - 2 * k, 200), g)
+        q.end()
+        got = st["solo_moon"] = ((pm.cacheKey(), tones[0]), moon, halo, curtain)
+    _, moon, halo, curtain = got
+    cx, cy, k = avail / 2, 0.25 * h, 1 + 0.02 * s.beat
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    n = 14 if light else 28
+    step, foot = avail / n, 0.885 * h
+    if not light:
+        p.setCompositionMode(QPainter.CompositionMode_Plus)
+    p.setOpacity(s.level * 0.7)
+    for i, lv in enumerate(s.levels(n)):
+        hh = (0.03 + 0.19 * lv) * h
+        p.drawPixmap(QRectF(i * step - 0.2 * step, foot - hh, 1.4 * step, hh), curtain, QRectF(curtain.rect()))
+    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    vistas.blit(p, halo, cx, cy, k, s.level * (0.6 + 0.4 * s.beat))
+    vistas.blit(p, moon, cx, cy, k, s.level)
+    if not light:  # reflejo en el lago, aplastado
+        p.setOpacity(0.3 * s.level)
+        p.drawPixmap(QRectF(cx - side / 2, 0.815 * h, side, 0.28 * side), moon, QRectF(moon.rect()))
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "aurora")
     st["baked"] = 0
@@ -519,6 +581,9 @@ def paint(win, p, now, w, h):
         p.setOpacity(0.3 * A.outro)
         p.fillRect(QRectF(0, 0, w, h), _c(aurora.SKY))
     p.setOpacity(1.0)
+    s = vistas.solo(win, now)
+    if s:
+        _solo(win, st, p, s, w, h, w - win.reserved, light, tones)
     legible = color.legible(tones[0], aurora.SKY)
     if vistas.status(win, p, legible):
         return

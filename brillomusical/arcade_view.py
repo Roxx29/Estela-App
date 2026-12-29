@@ -616,6 +616,42 @@ def _lyrics(win, st, q, pos, bw, bh, avail, pal, heroes, coins, light):
     return (L if a_new > 0.01 else None), at
 
 
+def _solo(q, s, bw, bh, avail, pal, light):
+    """Sin letra: carátula pixelada en un marco de «select» con ecualizador de bloques a los lados.
+
+    Se pinta en el búfer de píxeles gordos.
+    """
+    side = min(round(0.28 * bh), round(0.30 * avail))
+    pm = s.cover(96)  # lado fijo: al reducirla y ampliar el búfer queda pixelada
+    k = side + 2 * round(0.012 * side * s.beat * 2)
+    x, y = avail // 2 - k // 2, round(0.26 * bh) - k // 2
+    q.save()
+    q.setOpacity(s.level)
+    q.fillRect(x - 4, y - 4, k + 8, k + 8, QColor(*pal["outline"]))
+    q.drawPixmap(QRectF(x, y, k, k), pm, QRectF(pm.rect()))
+    hi = QColor(*pal["hi"])
+    arm, t = max(5, side // 5), 2
+    off = 7 if int(s.pos * 2) % 2 else 6  # las esquinas del cursor parpadean
+    for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+        ex = x - off if sx < 0 else x + k + off
+        ey = y - off if sy < 0 else y + k + off
+        q.fillRect(QRect(ex, ey, -sx * arm, -sy * t).normalized(), hi)
+        q.fillRect(QRect(ex, ey, -sx * t, -sy * arm).normalized(), hi)
+    n = 3 if light else 6
+    bar = max(3, side // 9)
+    step = bar + 2
+    lv = s.levels(n)
+    rows = side // 5
+    sung = QColor(*pal["sung"])
+    for i, v in enumerate(lv):  # graves junto a la carátula
+        for right in (False, True):
+            bx = x + k + 14 + i * step if right else x - 14 - bar - i * step
+            top = max(1, round(v * rows))
+            for j in range(top):
+                q.fillRect(bx, y + k - 5 * j - 4, bar, 4, hi if j == top - 1 else sung)
+    q.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "arcade")
     light = win.quality.light
@@ -653,9 +689,17 @@ def paint(win, p, now, w, h):
         _drop_fx(q, st, age, strength, bw, bh, avail, pal, coins, extra, st.get("bottom"), light)
     playing = bool(win.snap) and not win.snap["ad"] and bool(win.lines) and not win.in_gap()
     L = at = None
+    s = vistas.solo(win, now)
+    dy = 0
+    if s:  # carátula arriba; letra y personaje bajan
+        _solo(q, s, bw, bh, avail, pal, light)
+        dy = round(0.11 * bh * s.level)
     if playing:
+        q.translate(0, dy)
         L, at = _lyrics(win, st, q, pos, bw, bh, avail, pal, heroes, coins, light)
-    st["bottom"] = L["bottom"] if L else None
+        q.translate(0, -dy)
+        at = (at[0], at[1] + dy) if at else None
+    st["bottom"] = L["bottom"] + dy if L else None
     waiting = at is None
     if waiting:  # sin letra: el personaje espera en el suelo
         img = heroes[int(pos * 2) % 2]

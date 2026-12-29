@@ -561,7 +561,7 @@ def _line(win, st, idx, end, w, h, T, dpr):
     widths = [wd["adv"] * s for wd, s in zip(ws, scale)]
     space = 0.27 * px
     if rows is None:
-        rows = kinetic.wrap(widths, space, maxw)[:3]
+        rows = kinetic.wrap(widths, space, maxw)
     lh = 1.1 * px
     cap = fm.capHeight() / 100
     ascent = fm.ascent() / 100
@@ -860,6 +860,38 @@ def _bake_scene(st, w, h, avail, T, light, dpr, mg):
     st["needle"] = ((pm, eye), (flip, QPointF(eye.x(), -eye.y())))
 
 
+def _patch(p, s, T, w, h, avail, light):
+    """Modo sin letra: la carátula como parche cosido en el bastidor y un zigzag a cada lado que sigue la música."""
+    side = round(min(0.24 * h, 0.3 * avail))
+    pm = s.cover(side)
+    d = side * (1 + 0.025 * s.beat)
+    cx, cy = avail / 2, 0.27 * h
+    p.save()
+    p.setOpacity(s.level)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    edge = 0.075 * d
+    p.setBrush(QColor(0, 0, 0, 90))
+    p.drawRoundedRect(QRectF(cx - d / 2 - edge + 3, cy - d / 2 - edge + 6, d + 2 * edge, d + 2 * edge), edge, edge)
+    p.setBrush(QColor(*T["hot"]))
+    p.drawRoundedRect(QRectF(cx - d / 2 - edge, cy - d / 2 - edge, d + 2 * edge, d + 2 * edge), edge, edge)
+    p.drawPixmap(QRectF(cx - d / 2, cy - d / 2, d, d), pm, QRectF(pm.rect()))
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(255, 250, 236), max(1.5, 0.004 * h), Qt.DashLine, Qt.RoundCap))
+    p.drawRoundedRect(QRectF(cx - d / 2 - edge / 2, cy - d / 2 - edge / 2, d + edge, d + edge), edge / 2, edge / 2)
+    n = 8 if light else 16  # puntadas por lado; graves junto al parche
+    x0 = d / 2 + edge + 0.02 * h
+    step = min(0.2 * h, 0.42 * avail - x0) / n
+    levels = s.levels(n)
+    gold = QColor(246, 205, 110)
+    p.setPen(QPen(gold, max(2.0, 0.006 * h), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    for sign in (-1, 1):
+        pts = [QPointF(cx + sign * (x0 + i * step), cy + (-1 if i % 2 else 1) * (0.008 + 0.09 * v) * h)
+               for i, v in enumerate(levels)]
+        p.drawPolyline(QPolygonF(pts))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "stitch")
     st["baked"] = 0
@@ -935,6 +967,14 @@ def paint(win, p, now, w, h):
     message = color.legible(T["hot"], T["cloth"])
     if vistas.status(win, p, message):
         return
+    s = vistas.solo(win, now)
+    if s:  # el título baja para dejar sitio al parche
+        _patch(p, s, T, w, h, avail, light)
+        p.save()
+        k = 1 - s.level * (1 - min(1.0, avail / (1.1 * h)))  # en vertical, además encoge
+        p.translate(avail / 2, (stitch.CY + s.level * (0.6 - stitch.CY)) * h)
+        p.scale(k, k)
+        p.translate(-avail / 2, -stitch.CY * h)
     idx, times, ends = _filtered(win, st) if win.lines else ([], [], [])
     old, new, a_old, a_new, t_in = cubes.lines_at(times, ends, pos)
     sf = arc.seek_fade(st, pos)
@@ -953,4 +993,6 @@ def paint(win, p, now, w, h):
                 _sewing(st, p, Ln, pos, h, a_new, beat, light)
         if new + 1 < len(idx) and pos > times[new + 1] - 1.0:
             _prebake(st, _line(win, st, idx[new + 1], ends[new + 1], w, h, T, dpr), T, dpr)
+    if s:
+        p.restore()
     p.setOpacity(1.0)

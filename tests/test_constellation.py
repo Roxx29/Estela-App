@@ -189,19 +189,24 @@ class TestConstellationPaint(unittest.TestCase):
             self.paint(pos)
             self.assertTrue(win.neon_rects, pos)
             self.assertTrue(all(r.right() <= 1280 - 320 and r.left() >= 0 for r in win.neon_rects), pos)
-        for pos in (4.7, 8.0, 12.5):  # fin de estrofa (línea vacía) e instrumental: sin letrero
-            self.paint(pos)
-            self.assertEqual(win.neon_rects, [])
-        self.assertEqual([len(s) for s in win.kin["neon_st"]], [5, 4, 3, 0, 2])  # tartamudeos de toda la canción
+        self.paint(4.7)  # fin de estrofa (línea vacía): sin letrero
+        self.assertEqual(win.neon_rects, [])
+        self.paint(30.0)  # instrumental final: título y artista en el letrero
+        self.assertTrue(win.neon_rects)
+        self.assertEqual([len(s) for s in win.kin["neon_st"]][:5], [5, 4, 3, 0, 2])  # tartamudeos de toda la canción
         on = sorted(t for line, s in zip(win.lines, win.kin["neon_st"]) for t, f in zip(line[1].times, s) if f)
         self.assertTrue(all(b - a >= 0.35 - 1e-9 for a, b in zip(on, on[1:])))  # también de una línea a otra
         win.drop_t = time.monotonic()  # drop: apagón y sobrebrillo
         self.paint(1.2)
         win.set_snapshot(dict(snap(1.0), ad=True))  # anuncio
         win.render(self.pm)
-        win.set_lyrics("Sin letra", [])  # sin letra
+        win.set_lyrics(constellation.SEARCHING, [])  # buscando: el mensaje, sin letrero
         self.paint(1.0)
         self.assertEqual(win.neon_rects, [])
+        win.set_snapshot(snap(1.0))
+        win.set_lyrics("Sin letra", [])  # sin letra: título y artista
+        self.paint(1.0)
+        self.assertTrue(win.neon_rects)
         win.set_lyrics("", [(0.0, "una sola"), (2.0, "letra por líneas sin tiempos por palabra que es bastante larga"),
                             (4.0, "x")])
         for pos in (0.1, 1.0, 2.5, 4.5, 30.0):

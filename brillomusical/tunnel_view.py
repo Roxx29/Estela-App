@@ -223,7 +223,7 @@ def _line(win, st, idx, end, w, h, tones, dpr):
     fit = [min(1.0, 0.9 * avail / x) if x else 1.0 for x in widths]  # una palabra enorme se encoge
     scale = [s * f for s, f in zip(scale, fit)]
     widths = [x * f for x, f in zip(widths, fit)]
-    rows = vinyl.split_rows(widths, space, maxw) or kinetic.wrap(widths, space, maxw)[:4]  # sin huérfana
+    rows = vinyl.split_rows(widths, space, maxw) or kinetic.wrap(widths, space, maxw)  # sin huérfana
     lh = 1.16 * px
     centers = [None] * len(words)
     cy = tunnel.TEXT_Y * h
@@ -453,6 +453,36 @@ def _bake_next(st, light, accent, second):
         st["ring2"] = _ring(second, light)
 
 
+def _portal(p, s, accent, second, w, h, avail, light):
+    """Modo sin letra: la carátula en un círculo con aro de neón en la boca del túnel; anillos según la música."""
+    side = round(min(0.22 * h, 0.3 * avail))
+    pm = s.cover(side)
+    r = side / 2 * (1 + 0.025 * s.beat)
+    c = QPointF(avail / 2, 0.24 * h)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.setBrush(Qt.NoBrush)
+    n = 2 if light else 4
+    for i, v in enumerate(s.levels(n)):  # anillos hacia fuera: cada uno, su banda
+        rr = r * (1.25 + (1.0 / n) * i + 0.1 * v)
+        p.setPen(QPen(_c(second if i % 2 else accent, 40 + 170 * v), (0.0015 + 0.006 * v) * h))
+        p.drawEllipse(c, rr, rr)
+    glass = QPainterPath()
+    glass.addEllipse(c, r, r)
+    p.save()
+    p.setClipPath(glass)
+    p.drawPixmap(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), pm, QRectF(pm.rect()))
+    p.restore()
+    for width, a in ((0.028, 45), (0.014, 110), (0.005, 255)):
+        p.setPen(QPen(_c(accent, a), width * h))
+        p.drawEllipse(c, r, r)
+    p.setPen(QPen(_c(WHITE, 200), max(1.0, 0.0018 * h)))
+    p.drawEllipse(c, r, r)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "tunnel")
     st["baked"] = 0
@@ -498,9 +528,16 @@ def paint(win, p, now, w, h):
     F = _advance(win, st, now, pos, A, pos - times[new] if new >= 0 else 99.0, light)
     p.setRenderHint(QPainter.Antialiasing, False)  # rayas finas y rápidas: sin antialias se ven igual y cuestan menos
     _tunnel(st, p, F, A, vx, vy, w, h, accent, light, cam)
+    s = vistas.solo(win, now)
+    down = s.level * (0.64 - tunnel.TEXT_Y) * h if s else 0.0  # sin letra el título baja bajo el círculo
+    if s:
+        p.save()
+        p.translate(0, down)
     for L, a, g in ((Lo, a_old, g_old), (Ln, a_new, 1.0)):  # los anillos, a 0,35 detrás de la letra
         if L is not None:
             _shield(st, p, L, night, vx, vy, g, a)
+    if s:
+        p.restore()
     f = tunnel.flash(F["drop"]) * (0.5 if light else 1.0)
     if f:
         p.setOpacity(f)
@@ -511,6 +548,10 @@ def paint(win, p, now, w, h):
         return
     if new < 0:
         return win._message(p, "♪", rgb=color.legible(accent, night))
+    if s:
+        _portal(p, s, accent, tones[1], w, h, avail, light)
+        p.save()
+        p.translate(0, down)
     back, front_old, front = [], [], []
     if Lo is not None:
         _words(win, st, now, pos, Lo, a_old, g_old, vx, vy, dpr, front_old, front_old, False)
@@ -528,4 +569,6 @@ def paint(win, p, now, w, h):
         _prebake(st, Lx, dpr)
         if st["baked"] < BAKES:
             _shield_pm(st, Lx, night)
+    if s:
+        p.restore()
     p.setOpacity(1.0)

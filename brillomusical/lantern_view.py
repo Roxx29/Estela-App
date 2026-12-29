@@ -675,6 +675,66 @@ def _glow_river(st, p, w, h, k, accent, dpr):
     p.setOpacity(1.0)
 
 
+def _big_lantern(p, s, w, h, avail, light):
+    """Modo sin letra: farolillo grande con la carátula (tapas y borla) y sus reflejos en el río según la música."""
+    side = round(min(0.26 * h, 0.3 * avail))
+    pm = s.cover(side)
+    d = side * (1 + 0.025 * s.beat)
+    cx, cy = avail / 2, 0.22 * h
+    box = QRectF(cx - d / 2, cy - d / 2, d, d)
+    body = QPainterPath()
+    body.moveTo(box.left() + 0.1 * d, box.top())
+    body.lineTo(box.right() - 0.1 * d, box.top())
+    body.cubicTo(box.right() + 0.1 * d, box.top() + 0.2 * d, box.right() + 0.1 * d, box.bottom() - 0.2 * d,
+                 box.right() - 0.1 * d, box.bottom())
+    body.lineTo(box.left() + 0.1 * d, box.bottom())
+    body.cubicTo(box.left() - 0.1 * d, box.bottom() - 0.2 * d, box.left() - 0.1 * d, box.top() + 0.2 * d,
+                 box.left() + 0.1 * d, box.top())
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.setPen(Qt.NoPen)
+    if not light:
+        glow = QRadialGradient(cx, cy, d)
+        glow.setColorAt(0, _c(lt.WARM, 120 + 60 * s.beat))
+        glow.setColorAt(1, _c(lt.WARM, 0))
+        p.setBrush(glow)
+        p.drawEllipse(QPointF(cx, cy), d, d)
+    p.fillRect(QRectF(cx - 1, 0, 2, box.top()), _c(BLACK, 180))
+    p.save()
+    p.setClipPath(body)
+    p.drawPixmap(box.adjusted(-0.05 * d, 0, 0.05 * d, 0), pm, QRectF(pm.rect()))
+    shade = QLinearGradient(box.left() - 0.05 * d, 0, box.right() + 0.05 * d, 0)  # volumen y luz de vela
+    for at, rgb, a in ((0, BLACK, 190), (0.22, BLACK, 40), (0.5, lt.WARM, 45), (0.78, BLACK, 40), (1, BLACK, 190)):
+        shade.setColorAt(at, _c(rgb, a))
+    p.fillRect(box.adjusted(-0.1 * d, 0, 0.1 * d, 0), shade)
+    p.setPen(QPen(_c(BLACK, 55), 1.5))
+    p.setBrush(Qt.NoBrush)
+    for k in (0.18, 0.4):  # varillas
+        p.drawEllipse(QPointF(cx, cy), k * d, 0.75 * d)
+    p.restore()
+    cap = 0.055 * d
+    for y in (box.top() - cap, box.bottom()):
+        p.fillRect(QRectF(cx - 0.44 * d, y, 0.88 * d, cap), _c((38, 16, 12)))
+        p.fillRect(QRectF(cx - 0.44 * d, y + cap / 2 - 1, 0.88 * d, 2), _c((232, 180, 90)))
+    ty = box.bottom() + cap
+    sway = 0.02 * d * math.sin(1.7 * s.pos)
+    p.setPen(QPen(_c((214, 60, 50)), max(1.5, 0.008 * d)))
+    for k in range(-3, 4):
+        p.drawLine(QPointF(cx, ty), QPointF(cx + k * 0.014 * d + sway, ty + 0.17 * d))
+    p.setPen(Qt.NoPen)
+    n = 9 if light else 18
+    bank, step = lt.BANK * h - 0.02 * h, 0.8 * avail / n
+    p.setCompositionMode(QPainter.CompositionMode_Plus)
+    for i, v in enumerate(s.levels(n)):  # reflejos: trazos cálidos partidos que bajan desde la orilla
+        x = avail / 2 + (-1 if i % 2 else 1) * (i // 2 + 0.5) * step
+        for j in range(round(1 + 5 * v)):
+            p.fillRect(QRectF(x - (0.2 - 0.02 * j) * step, bank + j * 0.013 * h, (0.4 - 0.04 * j) * step, 0.006 * h),
+                       _c(lt.WARM, 190 - 26 * j))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "lantern")
     st["baked"] = 0
@@ -756,6 +816,14 @@ def paint(win, p, now, w, h):
         old_a, new_a, t0 = 0.0, 1.0, times[new_i] if new_i >= 0 else pos
     if new_i == len(times) - 1 and new_i >= 0:  # última línea: se queda y se funde despacio
         new_a *= 1 - lt.smooth((pos - ends[new_i] - 1.0) / 1.8)
+    s = vistas.solo(win, now)
+    if s:  # los farolillos con el título cuelgan debajo del grande
+        _big_lantern(p, s, w, h, avail, light)
+        p.save()
+        k = 1 - s.level * (1 - min(1.0, avail / (1.1 * h)))  # en vertical, además encoge
+        p.translate(avail / 2, (lt.TEXT_Y + s.level * (0.58 - lt.TEXT_Y)) * h)
+        p.scale(k, k)
+        p.translate(-avail / 2, -lt.TEXT_Y * h)
     if old_i >= 0 and old_a > 0.004:
         O = _line(win, st, old_i, w, h, tints)
         up = lt.drift(pos - O["start"]) * h + lt.exit_rise(old_a) * O["px"]
@@ -765,5 +833,7 @@ def paint(win, p, now, w, h):
         if L["words"]:
             _draw_line(win, st, p, now, pos, L, -lt.drift(pos - L["start"]) * h, new_a * seek, h, light, dpr,
                        pos - t0, False)
+    if s:
+        p.restore()
     _prewarm(win, st, pos, max(idx, new_i), w, h, tints, dpr)
     p.setOpacity(1.0)

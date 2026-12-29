@@ -434,7 +434,7 @@ def _line(win, st, idx, end, w, h, tones, dpr):
     scale = [s * f for s, f in zip(scale, fit)]
     widths = [x * f for x, f in zip(widths, fit)]
     if rows is None:
-        rows = kinetic.wrap(widths, space, maxw)[:4]
+        rows = kinetic.wrap(widths, space, maxw)
     lh = laser.LEADING * px
     pad = _pad(px)
     boxes = [None] * len(words)
@@ -563,6 +563,47 @@ def _prewarm(win, st, L, kinds, light, dpr):
 
 
 # --- fotograma ---
+
+def _screen(p, st, s, tones, w, h, avail, light):
+    """Modo sin letra: la carátula en una pantalla LED colgada del truss y torres de LED a los lados."""
+    side = round(min(0.3 * h, 0.3 * avail))
+    pm = s.cover(side)
+    d = side * (1 + 0.02 * s.beat)
+    cx, cy = avail / 2, 0.22 * h
+    box = QRectF(cx - d / 2, cy - d / 2, d, d)
+    p.save()
+    p.setOpacity(s.level)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    for x in (box.left() + 0.12 * d, box.right() - 0.12 * d):
+        p.fillRect(QRectF(x - 1.5, 0, 3, box.top()), _c((70, 74, 90)))
+    m = 0.04 * d
+    p.fillRect(box.adjusted(-m, -m, m, m), _c((6, 6, 9)))
+    p.drawPixmap(box, pm, QRectF(pm.rect()))
+    if st.get("mask_px") is None:  # rejilla de puntos LED, horneada una vez
+        cell = max(4, round(h / 140))
+        tile = QPixmap(cell, cell)
+        tile.fill(_c((0, 0, 0), 150))
+        q = QPainter(tile)
+        q.setRenderHint(QPainter.Antialiasing)
+        q.setCompositionMode(QPainter.CompositionMode_Clear)
+        q.setPen(Qt.NoPen)
+        q.setBrush(Qt.black)
+        q.drawEllipse(QRectF(0.3, 0.3, cell - 0.6, cell - 0.6))
+        q.end()
+        st["mask_px"] = tile
+    p.drawTiledPixmap(box, st["mask_px"])
+    n = 4 if light else 7  # columnas por lado; graves junto a la pantalla
+    rows, bw = 14, min(0.028 * h, 0.3 * (avail - d) / n / 1.5)
+    base, seg = box.bottom() + m, (d + 2 * m) / rows
+    for i, v in enumerate(s.levels(n)):
+        lit = round(v * rows)
+        for sign in (-1, 1):
+            x = cx + sign * (d / 2 + m + 0.03 * h + (i + 0.5) * bw * 1.5) - bw / 2
+            for j in range(rows):
+                rgb = tones[0] if j < rows * 0.65 else tones[1]
+                p.fillRect(QRectF(x, base - (j + 1) * seg, bw, seg * 0.7), _c(rgb, 255 if j < lit else 40))
+    p.restore()
+
 
 def paint(win, p, now, w, h):
     st = vistas.state(win, "laser")
@@ -712,6 +753,11 @@ def _frame(win, st, p, now, w, h):
     sf = arc.seek_fade(st, pos)
     if sf < 1:  # salto: sin línea vieja y la actual con un fundido corto
         a_old, a_new = 0.0, a_new * sf
+    s = vistas.solo(win, now)
+    if s:  # el título baja bajo la pantalla
+        _screen(p, st, s, tones, w, h, avail, light)
+        p.save()
+        p.translate(0, s.level * (0.6 - laser.TEXT_Y) * h)
     Lo = _line(win, st, idx[old], ends[old], w, h, tones, dpr) if old >= 0 and a_old > 0.004 else None
     ref = Ln
     _blit(p, st.get("scrim"), QRectF(ref["left"] - 0.12 * avail, ref["cy"] - ref["half"] * 2.1,
@@ -733,6 +779,8 @@ def _frame(win, st, p, now, w, h):
         _new_line(win, st, p, pos, Ln, a_new, t_in, light, dpr)
         if clip:
             p.restore()
+    if s:
+        p.restore()
     p.setOpacity(1.0)
     if _prewarm(win, st, Ln, ("ghost", "fill", "sung"), light, dpr) and new + 1 < len(idx) \
             and pos > times[new + 1] - 1.0:

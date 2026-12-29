@@ -533,6 +533,54 @@ def _hole(L, ir):
     return path
 
 
+def _portrait(st, p, s, c1, w, h, avail, light):
+    """Modo sin letra: la carátula enmarcada en la pared, casi en blanco y negro; humo que sube y neón que late."""
+    side = round(min(0.3 * h, 0.28 * avail))
+    cov = s.cover(side)
+    if st.get("photo_key") != cov.cacheKey():
+        gray = QPixmap.fromImage(cov.toImage().convertToFormat(QImage.Format_Grayscale8)
+                                 .convertToFormat(QImage.Format_ARGB32_Premultiplied))
+        q = QPainter(gray)
+        q.setOpacity(0.18)  # un resto de color
+        q.drawPixmap(QRectF(0, 0, side, side), cov, QRectF(cov.rect()))
+        q.end()
+        st["photo_key"], st["photo"] = cov.cacheKey(), gray
+    pm = st["photo"]
+    d = side * (1 + 0.02 * s.beat)
+    cx, cy = 0.8 * avail, 0.34 * h
+    box = QRectF(cx - d / 2, cy - d / 2, d, d)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    mat, edge = 0.07 * d, 0.11 * d
+    p.fillRect(box.adjusted(-edge, -edge, edge, edge).translated(8, 12), QColor(0, 0, 0, 150))
+    p.fillRect(box.adjusted(-edge, -edge, edge, edge), QColor(14, 12, 11))
+    p.fillRect(box.adjusted(-mat, -mat, mat, mat), QColor(206, 200, 188))
+    p.drawPixmap(box, pm, QRectF(pm.rect()))
+    y = box.bottom() + edge + 0.035 * h
+    for width, a in ((0.03, 40), (0.014, 90), (0.005, 255)):  # tubo de neón bajo el marco
+        p.setPen(QPen(QColor(*c1, round(a * (0.6 + 0.4 * s.beat))), width * h, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y))
+    n = 4 if light else 7
+    base = 0.93 * h
+    p.setBrush(Qt.NoBrush)
+    for i, v in enumerate(s.levels(n)):  # hilos de humo: más altos cuanto más fuerte la banda
+        x = cx + (i - (n - 1) / 2) * 1.15 * d / n
+        top = (0.04 + 0.24 * v) * h
+        path = QPainterPath(QPointF(x, base))
+        for j in range(1, 13):
+            u = j / 12
+            path.lineTo(x + 0.028 * h * u * math.sin(7 * u - 1.6 * s.pos + 2.1 * i), base - top * u)
+        fade = QLinearGradient(0, base, 0, base - top)
+        fade.setColorAt(0, QColor(225, 220, 210, 110))
+        fade.setColorAt(1, QColor(225, 220, 210, 0))
+        for width in (0.02, 0.007):
+            p.setPen(QPen(fade, width * h, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPath(path)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "noir")
     light = win.quality.light
@@ -557,6 +605,16 @@ def paint(win, p, now, w, h):
     if new < 0:
         return win._message(p, "♪", rgb=BONE)
     p.setRenderHint(QPainter.Antialiasing)  # la filigrana es fina: sin suavizado se pierde (barata)
+    s = vistas.solo(win, now)
+    if s:  # el título se aparta a la izquierda (y encoge) para dejar el cuadro
+        avail = w - win.reserved
+        _portrait(st, p, s, c1, w, h, avail, light)
+        p.save()
+        left = 0.8 * avail - 0.62 * min(0.3 * h, 0.28 * avail)
+        k = 1 - s.level * (1 - min(0.8, (left - 0.42 * avail) / (0.44 * avail)))
+        p.translate(avail * (0.5 - 0.1 * s.level), 0.44 * h)
+        p.scale(k, k)
+        p.translate(-avail / 2, -0.44 * h)
     Ln = _line(win, st, idx[new], ends[new], w, h, c1, c2, dpr)
     Lo = _line(win, st, idx[old], ends[old], w, h, c1, c2, dpr) if old >= 0 and a_old > 0.004 else None
     last = new == len(times) - 1 and pos > ends[new]
@@ -565,7 +623,7 @@ def paint(win, p, now, w, h):
         hole = _hole(Ln if a_new >= a_old or Lo is None else Lo, ir)
         if not light:  # el iris oscurece alrededor mientras se cierra
             ring = QPainterPath()
-            ring.addRect(QRectF(0, 0, w, h))
+            ring.addRect(QRectF(-w, -h, 3 * w, 3 * h))  # cubre la ventana aunque el texto vaya desplazado
             ring.addPath(hole)
             p.fillPath(ring, QColor(0, 0, 0, round(170 * (1 - ir))))
         p.setClipPath(hole)
@@ -577,4 +635,6 @@ def paint(win, p, now, w, h):
     p.setClipping(False)
     if new + 1 < len(idx) and pos > times[new + 1] - 1.0:
         _warm(st, _line(win, st, idx[new + 1], ends[new + 1], w, h, c1, c2, dpr), dpr)
+    if s:
+        p.restore()
     p.setOpacity(1.0)

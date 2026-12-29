@@ -650,6 +650,50 @@ def _word(st, p, L, item, dpr, light):
         _put(p, pm_on, x, y, rot, sc, a * on, light)
 
 
+def _polaroid(st, p, s, acc, w, h, avail, dpr, light):
+    """Modo sin letra: la carátula en una polaroid con chincheta e hilo rojo, y tiras de periódico como barras."""
+    side = round(min(0.3 * h, 0.27 * avail))
+    pm = s.cover(side)
+    d = side * (1 + 0.02 * s.beat)
+    cx, cy = 0.81 * avail, 0.34 * h
+    m = 0.07 * d
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    pin = QPointF(cx, cy - d / 2 - m * 0.4)
+    p.setPen(QPen(QColor(190, 30, 34), max(1.5, 0.0035 * h)))
+    p.setBrush(Qt.NoBrush)
+    thread = QPainterPath(QPointF(0.56 * avail, -2))
+    thread.quadTo(QPointF(0.64 * avail, pin.y() + 0.05 * h), pin)
+    thread.quadTo(QPointF(0.93 * avail, pin.y() + 0.03 * h), QPointF(avail + 2, 0.02 * h))
+    p.drawPath(thread)
+    p.translate(cx, cy)
+    p.rotate(5)
+    frame = QRectF(-d / 2 - m, -d / 2 - m, d + 2 * m, d + 4.2 * m)
+    p.fillRect(frame.translated(4, 7), QColor(0, 0, 0, 110))
+    p.fillRect(frame, QColor(236, 230, 216))
+    p.drawPixmap(QRectF(-d / 2, -d / 2, d, d), pm, QRectF(pm.rect()))
+    p.resetTransform()
+    head = _pin(h, dpr)
+    vistas.blit(p, head, pin.x(), pin.y(), 1.6, s.level)
+    s.pos = math.floor(s.pos * 12) / 12  # barras a 12 fps, como un collage animado
+    n = 6 if light else 11
+    bw, base = 1.1 * side / n, 0.86 * h
+    papers = ((236, 230, 216), (214, 205, 184), acc)
+    p.setOpacity(s.level)
+    p.setPen(Qt.NoPen)
+    for i, v in enumerate(s.levels(n)):
+        x = cx - 0.55 * side + i * bw
+        top = base - (0.03 + 0.19 * v) * h
+        tooth = 0.008 * h * (1 if i % 2 else -1)
+        strip = QPolygonF([QPointF(x + 1, top + tooth), QPointF(x + 0.5 * bw, top - tooth * 0.4),
+                           QPointF(x + bw - 2, top + tooth * 0.3), QPointF(x + bw - 3, base), QPointF(x + 2, base - 3)])
+        p.setBrush(QColor(*papers[i % 3]))
+        p.drawPolygon(strip)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "ransom")
     light = win.quality.light
@@ -673,6 +717,16 @@ def paint(win, p, now, w, h):
         win._message(p, "♪", rgb=message)
         return
     p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
+    s = vistas.solo(win, now)
+    if s:  # los recortes se apartan a la izquierda (y encogen) para dejar la polaroid
+        avail = w - win.reserved
+        _polaroid(st, p, s, acc, w, h, avail, dpr, light)
+        p.save()
+        left = 0.81 * avail - 0.6 * min(0.3 * h, 0.27 * avail)
+        k = 1 - s.level * (1 - min(0.8, (left - 0.42 * avail) / (0.43 * avail)))
+        p.translate(avail * (0.5 - 0.1 * s.level), 0.45 * h)
+        p.scale(k, k)
+        p.translate(-avail / 2, -0.45 * h)
     if old >= 0 and a_old > 0.01:
         Lo = _line(win, st, idx[old], ends[old], w, h, acc)
         _draw_line(st, p, Lo, pos, h, dpr, light, a_old, 99.0, ransom.leave(a_old))
@@ -684,4 +738,6 @@ def paint(win, p, now, w, h):
         for i in range(len(N["words"])):
             if any(_pm(st, N, i, kd, dpr, light) is None for kd in ("wait", "live")):
                 break
+    if s:
+        p.restore()
     p.setOpacity(1.0)

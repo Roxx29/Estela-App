@@ -645,6 +645,55 @@ def _layer(p, pm, x, y, zoom=1.0):
         p.drawPixmap(QRectF(x - (zoom - 1) * w / 2, y - (zoom - 1) * h / 2, w * zoom, h * zoom), pm, QRectF(pm.rect()))
 
 
+def _solo(win, st, p, s, w, h, avail, light, acc):
+    """Sin letra: la carátula como pintura en rollo colgante y un trazo de pincel que engorda con la música."""
+    side = min(0.36 * h, 0.28 * avail)
+    pm = s.cover(side)
+    cx, cy, k = 0.80 * avail, 0.36 * h, 1 + 0.02 * s.beat
+    b, top = 0.06 * side, 0.16 * side
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setOpacity(s.level)
+    seda = QRectF(cx - side / 2 - b, cy - side / 2 - top, side + 2 * b, side + 2 * top)
+    p.setPen(QPen(_c(ink.INK, 150), max(1.0, 0.002 * h)))
+    nail = QPointF(cx, seda.top() - 0.20 * side)
+    p.drawLine(nail, QPointF(seda.left() + b, seda.top()))
+    p.drawLine(nail, QPointF(seda.right() - b, seda.top()))
+    p.fillRect(seda.translated(6, 8), QColor(60, 45, 30, 40))
+    p.fillRect(seda, QColor(226, 214, 190))
+    p.setPen(Qt.NoPen)
+    p.setBrush(_c(ink.INK))
+    for y in (seda.top(), seda.bottom()):  # varillas
+        p.drawRoundedRect(QRectF(seda.left() - b, y - 0.025 * side, seda.width() + 2 * b, 0.05 * side), 4, 4)
+    p.drawPixmap(QRectF(cx - k * side / 2, cy - k * side / 2, k * side, k * side), pm, QRectF(pm.rect()))
+    # el trazo: un solo cuerpo cuyo grosor sigue la energía por tramos
+    n = 14 if light else 28
+    x0, x1, y0 = 0.10 * avail, 0.82 * avail, 0.80 * h
+    pts = []
+    for i, lv in enumerate(s.levels(n)):
+        f = i / (n - 1)
+        taper = min(1.0, 0.25 + 6 * f) * (1 - 0.75 * f ** 3)  # entra cargado y se va secando
+        pts.append((x0 + f * (x1 - x0), y0 - 0.02 * h * math.sin(f * 4.2), (0.004 + 0.05 * lv) * h * taper))
+    path = QPainterPath(QPointF(pts[0][0], pts[0][1]))
+    for x, y, t in pts:
+        path.lineTo(x, y - t)
+    for x, y, t in reversed(pts):
+        path.lineTo(x, y + 0.45 * t)
+    path.closeSubpath()
+    p.setBrush(_c(ink.INK))
+    p.setPen(QPen(_c(ink.INK, 70), 0.008 * h, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setOpacity(0.8 * s.level)
+    p.drawPath(path)
+    p.setPen(Qt.NoPen)
+    if s.beat > 0.02:  # gota que cae del final del trazo
+        x, y, _ = pts[-3]
+        p.setBrush(_c(color.mix(acc, ink.INK, 0.3)))
+        p.setOpacity(s.level * s.beat)
+        p.drawEllipse(QPointF(x, y + (0.03 + 0.05 * (1 - s.beat)) * h), 0.008 * h, 0.012 * h)
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "ink")
     st["baked"] = 0
@@ -736,6 +785,15 @@ def paint(win, p, now, w, h):
         a_old, a_new = 0.0, a_new * fade
     age, line_age = pos - show, (pos - times[n] if n >= 0 else 0.0)
 
+    s = vistas.solo(win, now)
+    if s:
+        _solo(win, st, p, s, w, h, avail, light, acc)
+    p.save()
+    if s:  # el texto se arrima a la izquierda del rollo
+        k = 1 - 0.34 * s.level
+        p.translate(0, ink.CENTER_Y * h * (1 - k))
+        p.scale(k, k)
+
     Lo = _line(win, st, idxs[o], avail, h) if o >= 0 and a_old > 0.004 else None
     Ln = _line(win, st, idxs[n], avail, h) if n >= 0 else None
     ink_k = 1 - 0.8 * A.outro
@@ -758,6 +816,7 @@ def paint(win, p, now, w, h):
         _old_line(p, st, Lo, a_old, pos, dpr)
     if Ln is not None:
         _new_line(win, p, st, Ln, a_new, age, pos, now, light, dpr, ink.seed((win.snap or {}).get("title", ""), idxs[n]))
+    p.restore()
     if n >= 0 and n + 1 < len(times):
         _prebake(st, _line(win, st, idxs[n + 1], avail, h), dpr)
 

@@ -546,7 +546,7 @@ class Controller(QObject):
                    "color": "#%02x%02x%02x" % tuple(self.rgb), "palette": hexes, "art": self.remote_art or ""}
         self.remote.set_state({
             "now": now, "source": self.active, "volume": self._volume(),
-            "lyrics": {"status": win.status, "offset": win.offset, "lines": [[ln[0], ln[1]] for ln in win.lines]},
+            "lyrics": {"status": win.status, "offset": win.offset, "lines": [[ln[0], ln[1]] for ln in win.real_lines]},
             "queue": [{"title": q["title"], "artist": q["artist"], "thumb": q["thumb"], "selected": q["selected"]}
                       for q in (win.queue or [])[:100]],
             "menu": self._menu_tree(self.menu)})
@@ -694,7 +694,7 @@ class Controller(QObject):
             self._apply_mode()
         if now - self.bg_check_t >= 1.0:  # el fondo automático se revisa una vez por segundo
             self.bg_check_t = now
-            gap = self.window.in_gap()
+            gap = self.window.in_solo()
             target = beat.choose_bg(state, self.mood.since if state == "calm" else 0.0, gap)
             # entrar o salir de un instrumental no espera los 20 s (si no, casi nunca llegaría a tiempo)
             if target != self.bg_auto and (self.bg_auto is None or gap != self.bg_gap

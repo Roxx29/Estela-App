@@ -714,6 +714,53 @@ def _projection(st, p, spots, strength, rx, ry, h, acc, light):
     p.setCompositionMode(QPainter.CompositionMode_SourceOver)
 
 
+def _solo(win, st, p, s, h, avail, light, acc, v2):
+    """Sin letra: medallón emplomado en el rosetón y pétalos que se encienden con la música."""
+    side = min(0.235 * h, 0.26 * avail)
+    pm = s.cover(side)
+    got = st.get("solo_medal")
+    if got is None or got[0] != pm.cacheKey():
+        dpr = pm.devicePixelRatio()
+        c = QPixmap(pm.size())
+        c.setDevicePixelRatio(dpr)
+        c.fill(Qt.transparent)
+        q = QPainter(c)
+        q.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath()
+        path.addEllipse(QRectF(1, 1, side - 2, side - 2))
+        q.setClipPath(path)
+        q.drawPixmap(QRectF(0, 0, side, side), pm, QRectF(pm.rect()))
+        q.setClipping(False)
+        q.setPen(QPen(QColor(12, 10, 12), 0.06 * side))
+        q.drawEllipse(QRectF(0.03 * side, 0.03 * side, 0.94 * side, 0.94 * side))
+        q.setPen(QPen(QColor(150, 145, 150, 120), 1.2))
+        q.drawEllipse(QRectF(0.055 * side, 0.055 * side, 0.89 * side, 0.89 * side))
+        q.end()
+        got = st["solo_medal"] = (pm.cacheKey(), c)
+    cx, cy = avail / 2, 0.245 * h
+    n = 8 if light else 16
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.translate(cx, cy)
+    lv = s.levels(n // 2)
+    lv = lv + lv[::-1]
+    lead = QPen(QColor(12, 10, 12), 0.006 * h)
+    for i in range(n):
+        v = lv[i]
+        r0, r1, half = 0.52 * side, (0.68 + 0.22 * v) * side, 0.55 * math.pi * 0.62 * side / n
+        petal = QPainterPath(QPointF(0, -r0))
+        petal.quadTo(half * 1.7, -(r0 + r1) / 2, 0, -r1)
+        petal.quadTo(-half * 1.7, -(r0 + r1) / 2, 0, -r0)
+        rgb = acc if i % 2 == 0 else v2
+        p.setOpacity(s.level)
+        p.fillPath(petal, QColor(*color.mix((14, 10, 16), color.mix(rgb, (255, 250, 235), 0.55 * v * v), 0.3 + 0.7 * v)))
+        p.strokePath(petal, lead)
+        p.rotate(360 / n)
+    vistas.blit(p, got[1], 0, 0, 1 + 0.025 * s.beat, s.level)
+    p.restore()
+    p.setOpacity(1.0)
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "glass")
     st["baked"] = 0
@@ -768,6 +815,9 @@ def paint(win, p, now, w, h):
     elif A.chorus > 0.01 and not light:
         _projection(st, p, lambda k: glass.chorus_spot(pos, k), A.chorus * (1 - A.outro), rx, ry, h, acc, light)
     p.setRenderHint(QPainter.SmoothPixmapTransform, not light)
+    s = vistas.solo(win, now)
+    if s:  # después de la proyección del drop: la luz no tapa el medallón
+        _solo(win, st, p, s, h, avail, light, acc, v2)
     for L, items, _ in lines:
         if not light:
             _word_beams(st, p, L, items, h)

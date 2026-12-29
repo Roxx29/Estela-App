@@ -430,7 +430,7 @@ def _rows(st, words, bgs, px, maxw, h):
         fit = [min(1.0, maxw / x) if x else 1.0 for x in widths]
         scale = [s * f for s, f in zip(scale, fit)]
         widths = [x * f for x, f in zip(widths, fit)]
-        rows = kinetic.wrap(widths, space, maxw)[:4]
+        rows = kinetic.wrap(widths, space, maxw)
     return px, fm, scale, widths, space, rows
 
 
@@ -701,6 +701,59 @@ def _signature_star(p, st, L, dage, sig, h):
     p.restore()
 
 
+def _sun_art(p, s, st, t1, t2, w, h, avail):
+    """Modo sin letra: la carátula dentro del sol (franjas en el tercio inferior), horneado una vez."""
+    side = round(min(0.26 * h, 0.3 * avail))
+    pm = s.cover(side)
+    key = (pm.cacheKey(), side, t1, t2)
+    if st.get("sun_key") != key:
+        r, dpr = side / 2, pm.devicePixelRatio()
+        sun, q = _pixmap(3.6 * r, 3.6 * r, dpr)
+        q.setRenderHint(QPainter.SmoothPixmapTransform)
+        c = QPointF(1.8 * r, 1.8 * r)
+        halo = QRadialGradient(c, 1.8 * r)
+        halo.setColorAt(0.5, _c(t1, 150))
+        halo.setColorAt(1, _c(t1, 0))
+        q.setBrush(halo)
+        q.drawEllipse(c, 1.8 * r, 1.8 * r)
+        disc = QPainterPath()
+        disc.addEllipse(c, r, r)
+        cuts = QPainterPath()
+        for k in range(4):  # franjas cada vez más gruesas, solo en el tercio de abajo
+            cuts.addRect(QRectF(c.x() - r, c.y() + r * (0.36 + 0.16 * k), 2 * r, r * (0.025 + 0.017 * k)))
+        q.setClipPath(disc.subtracted(cuts))
+        q.drawPixmap(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), pm, QRectF(pm.rect()))
+        warm = QLinearGradient(0, c.y() - r, 0, c.y() + r)
+        warm.setColorAt(0.45, _c(t2, 0))
+        warm.setColorAt(1, _c(t1, 170))
+        q.fillRect(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), warm)
+        q.end()
+        st["sun_key"], st["sun"] = key, sun
+    vistas.blit(p, st["sun"], avail / 2, 0.22 * h, 1 + 0.025 * s.beat, s.level)
+    p.setOpacity(1.0)
+
+
+def _waves(p, s, t1, t2, w, h, avail, light):
+    """Modo sin letra: ondas sobre la rejilla que siguen la música."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, not light)
+    p.setOpacity(s.level)
+    n = 24 if light else 36
+    levels = s.levels(n // 2)
+    floor = chrome.FLOOR * h
+    p.setBrush(Qt.NoBrush)
+    for k in range(2 if light else 3):  # ondas de la rejilla, graves en el centro; más altas cuanto más cerca
+        base = floor + (0.1 + 0.11 * k) * h
+        pts = [QPointF(avail * i / n, base - (0.025 + 0.032 * k) * h * levels[min(n // 2 - 1, abs(i - n // 2))]
+                       * (1 + math.sin(1.9 * i - 5 * s.pos + 2 * k)))
+               for i in range(n + 1)]
+        p.setPen(QPen(_c(t2 if k % 2 else t1, 205), (0.003 + 0.001 * k) * h, Qt.SolidLine, Qt.RoundCap,
+                      Qt.RoundJoin))
+        for a, b in zip(pts, pts[1:]):  # tramo a tramo: una polilínea ancha se rasteriza mucho más lenta
+            p.drawLine(a, b)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     out = _paint(win, p, now, w, h)
     st = vistas.state(win, "chrome")
@@ -769,6 +822,14 @@ def _paint(win, p, now, w, h):
         a_old, a_new, t_in = 0.0, a_new * sf, -1e9
     if new == len(times) - 1:  # última línea: se queda y se funde
         a_new *= 1 - effects.smooth((pos - ends[new] - 1.0) / 1.8)
+    s = vistas.solo(win, now)
+    if s:  # el título encoge hacia el suelo (mismo apoyo y reflejo) y deja el sol libre
+        _sun_art(p, s, st, t1, t2, w, h, avail)
+        p.save()
+        p.translate(avail / 2, chrome.FLOOR * h)
+        k = 1 - s.level * (1 - 0.68 * min(1.0, avail / (1.1 * h)))  # en vertical, más
+        p.scale(k, k)
+        p.translate(-avail / 2, -chrome.FLOOR * h)
     veil = st.get("L_veil")
     if veil is not None:
         top = min(L["top"], Lo["top"]) if Lo is not None and a_old > 0.01 else L["top"]
@@ -781,8 +842,15 @@ def _paint(win, p, now, w, h):
             _reflect(st, p, Lo, pos, a_old, -1e9, dpr, floor, gain)
         if a_new > 0.01:
             _reflect(st, p, L, pos, a_new, t_in, dpr, floor, gain)
+    if s:  # el suelo, sin escalar
+        world = p.transform()
+        p.restore()
+        p.save()
     _floor(p, st, pos, w, h, A, t1, FAR * cam[0], NEAR * cam[0], light)
     _darken(p, w, h, A, dage)
+    if s:
+        _waves(p, s, t1, t2, w, h, avail, light)
+        p.setTransform(world)
     glow = chrome.mirror(dage) * sig
     if glow > 0.01 and st.get("L_streak") is not None:  # firma: el suelo de espejo se enciende bajo la línea
         streak = st["L_streak"]
@@ -796,6 +864,8 @@ def _paint(win, p, now, w, h):
     if a_new > 0.01:
         _new_line(win, st, p, L, pos, a_new, t_in, dpr, dage, sig)
         _signature_star(p, st, L, dage, sig, h)
+    if s:
+        p.restore()
     _motes(p, st, pos, w, h, avail, FRONT * cam[0], light, A.lift)
     p.setOpacity(1.0)
     for Lp in (L,) + ((_line(win, st, idx[new + 1], ends[new + 1], w, h, tints, dpr),)

@@ -822,6 +822,46 @@ def _words(win, st, p, L, pos, age_in, a_line, dy_line, light, dpr):
         p.drawPixmap(rect, pm, QRectF(pm.rect()))
 
 
+def _solo(p, sp, s, h, avail, light):
+    """Sin letra: carátula en un óvalo con enredadera; las flores de alrededor se abren con la música."""
+    side = min(0.20 * h, 0.30 * avail, 0.17 * h if avail < h else h)
+    pm = s.cover(round(side))
+    k = 1 + 0.025 * s.beat
+    cx, cy = avail / 2, (0.14 if avail < h else 0.165) * h
+    rx, ry = 0.55 * side * k, 0.50 * side * k
+    p.save()
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    oval = QPainterPath()
+    oval.addEllipse(QPointF(cx, cy), rx, ry)
+    p.save()
+    p.setClipPath(oval)
+    p.drawPixmap(QRectF(cx - rx, cy - rx, 2 * rx, 2 * rx), pm, QRectF(pm.rect()))
+    p.restore()
+    vine = QPainterPath()
+    for i in range(97):  # tallo que serpentea alrededor del óvalo
+        a = 2 * math.pi * i / 96
+        d = 1.02 + 0.035 * math.sin(11 * a)
+        pt = QPointF(cx + rx * d * math.cos(a), cy + ry * d * math.sin(a))
+        vine.lineTo(pt) if i else vine.moveTo(pt)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(92, 150, 92), max(2.0, 0.006 * h)))
+    p.drawPath(vine)
+    p.setPen(Qt.NoPen)
+    n = 7 if light else 14
+    lv = s.levels(n // 2 + 1)
+    for i in range(n):
+        a = math.pi / 2 + 2 * math.pi * (i + 0.5) / n
+        x, y = cx + 1.04 * rx * math.cos(a), cy + 1.04 * ry * math.sin(a)
+        v = lv[min(i, n - 1 - i)]  # simétrico: graves abajo
+        if not light:
+            leaf = sp["leaf"][i % 2]
+            p.setOpacity(s.level)
+            p.drawPixmap(QPointF(x - leaf.width() / leaf.devicePixelRatio() / 2, y - 4), leaf)
+        _sprite_flower(p, sp, i % 2, x, y, (0.014 + 0.016 * v) * h, min(1.0, 0.15 + 1.1 * v), s.level, 0.0, True)
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "garden")
     st["baked"] = 0
@@ -881,6 +921,7 @@ def paint(win, p, now, w, h):
     if vistas.status(win, p, message):
         finish()
         return
+    s = vistas.solo(win, now)
     idxs, times, ends = _filtered(win, st)
     old, new, a_old, a_new, t_in = cubes.lines_at(times, ends, pos)
     sf = arc.seek_fade(st, pos)
@@ -917,6 +958,8 @@ def paint(win, p, now, w, h):
     if wave_age is not None:
         _river(p, sp, age, avail, h, light)
     _fireflies(p, sp, pos, avail, h, flies, a.beat, cam)
+    if s:  # arriba, libre de la letra
+        _solo(p, sp, s, h, avail, light)
     if new + 1 < len(idxs) and pos > times[new + 1] - 1.0:
         _prebake(st, _line(win, st, idxs[new + 1], ends[new + 1], w, h, c1, c2, dpr), dpr)
     p.setOpacity(1.0)

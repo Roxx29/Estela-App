@@ -723,6 +723,36 @@ def _prebake(win, st, L, accent, light, dpr):
             _tile(st, x, kind, small, tw, th, L["accent"], dpr)
 
 
+def _solo(p, s, h, avail, accent, light):
+    """Sin letra: anuncio de estación bajo el tablero y, a los lados, fichas que se encienden como medidor."""
+    side = min(0.22 * h, 0.30 * avail)
+    pm = s.cover(round(side))
+    k = side * (1 + 0.02 * s.beat)
+    cx, cy = avail / 2, 0.76 * h
+    p.save()
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.setOpacity(s.level)
+    p.setPen(Qt.NoPen)
+    m = 0.045 * side
+    p.setBrush(QColor(15, 16, 21))
+    p.drawRoundedRect(QRectF(cx - k / 2 - m, cy - k / 2 - m, k + 2 * m, k + 2 * m), 8, 8)
+    p.drawPixmap(QRectF(cx - k / 2, cy - k / 2, k, k), pm, QRectF(pm.rect()))
+    p.fillRect(QRectF(cx - k / 2, cy - 0.75, k, 1.5), QColor(0, 0, 0, 120))  # bisagra de la ficha
+    cols, rows = 4 if light else 8, 6
+    th = side / rows
+    tw = min(th * 0.85, (avail / 2 - side / 2 - 0.06 * avail) / cols - 3)
+    on, off = QColor(*accent), QColor(*FACE)
+    for i, v in enumerate(s.levels(cols)):  # graves junto a la carátula
+        lit = max(1, round(v * rows))
+        for sign in (-1, 1):
+            x = cx + sign * (side / 2 + m + 0.02 * h + i * (tw + 3) + tw / 2) - tw / 2
+            for j in range(rows):
+                y = cy + side / 2 - (j + 1) * th
+                p.fillRect(QRectF(x, y + 1, tw, th - 2), on if j < lit else off)
+                p.fillRect(QRectF(x, y + th / 2 - 0.5, tw, 1), QColor(0, 0, 0, 130))
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, "flap")
     st["baked"] = 0
@@ -761,6 +791,9 @@ def paint(win, p, now, w, h):
         return
     p.setRenderHint(QPainter.Antialiasing)
     _lamps(win, p, now, frame, pad, accent)
+    s = vistas.solo(win, now)
+    if s:
+        _solo(p, s, h, w - win.reserved, accent, light)
     if B is None:
         return win._message(p, "♪", rgb=accent)
     p.setRenderHint(QPainter.SmoothPixmapTransform, not light)

@@ -646,6 +646,60 @@ def _prebake(st, win, d, voice):
         _text(st, win, d["words"][0], BIG * st["h"] * (0.7 if d["bgs"][0] else 1.0), voice, True)
 
 
+def _round_cover(st, s, side):
+    """La carátula recortada en círculo (galleta del disco), en caché."""
+    pm = s.cover(side)
+    got = st.get("solo_label")
+    if got is None or got[0] != pm.cacheKey():
+        c, q = _pixmap(side, side, pm.devicePixelRatio())
+        path = QPainterPath()
+        path.addEllipse(QRectF(0, 0, side, side))
+        q.setRenderHint(QPainter.Antialiasing)
+        q.setClipPath(path)
+        q.drawPixmap(QRectF(0, 0, side, side), pm, QRectF(pm.rect()))
+        q.setClipping(False)
+        q.setBrush(QColor(20, 20, 22))
+        q.setPen(QPen(QColor(200, 200, 205), 0.02 * side))
+        q.drawEllipse(QPointF(side / 2, side / 2), 0.04 * side, 0.04 * side)
+        q.end()
+        got = st["solo_label"] = (pm.cacheKey(), c)
+    return got[1]
+
+
+def _solo_disc(st, p, s, G, accent, light):
+    """Sin letra: los surcos se iluminan con la música (graves dentro) y la galleta es la carátula."""
+    cx, cy, R = G["cx"], G["cy"], G["R"]
+    n = 5 if light else 10
+    r0, r1 = vinyl.LABEL * R * 1.18, 0.90 * R
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setBrush(Qt.NoBrush)
+    c = color.mix(accent, (255, 235, 215), 0.35)
+    for i, lv in enumerate(s.levels(n)):
+        rr = r0 + (r1 - r0) * i / (n - 1)
+        p.setPen(QPen(_c(c), (0.006 + 0.016 * lv) * R))
+        p.setOpacity(s.level * min(1.0, 0.1 + 0.9 * lv * lv))
+        p.drawEllipse(QPointF(cx, cy), rr, rr)
+    p.restore()
+
+
+def _solo_sleeve(win, p, s, G, h):
+    """La funda sube entera y enseña la carátula a todo color."""
+    S = min(0.34 * h, 0.28 * (win.width() - win.reserved))
+    pm = s.cover(S)
+    k = 1 + 0.02 * s.beat
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.translate(G["x0"] + 0.5 * S, 0.74 * h)
+    p.rotate(SLEEVE_TILT * 0.6)
+    p.scale(k, k)
+    p.setOpacity(s.level)
+    p.fillRect(QRectF(-S / 2 + 0.03 * S, -S / 2 + 0.04 * S, S, S), QColor(0, 0, 0, 120))
+    p.drawPixmap(QRectF(-S / 2, -S / 2, S, S), pm, QRectF(pm.rect()))
+    p.fillRect(QRectF(S / 2 - 0.035 * S, -S / 2, 0.035 * S, S), QColor(0, 0, 0, 90))  # boca de la funda
+    p.restore()
+
+
 def paint(win, p, now, w, h):
     st = vistas.state(win, KEY)
     st["baked"] = 0
@@ -686,6 +740,7 @@ def paint(win, p, now, w, h):
         cam = (dx * w, dy * w)
         p.setTransform(M)
         vistas.blit(p, st["disc"], cx, cy)
+    so = vistas.solo(win, now)
     if st.get("sleeve") is not None:  # funda abajo a la izquierda (capa media): el disco asoma más en el estribillo
         rec, sl = st["sleeve"]
         S = SLEEVE * h
@@ -693,10 +748,13 @@ def paint(win, p, now, w, h):
         out = (0.22 + 0.16 * A.chorus - 0.08 * A.outro) * S
         t = math.radians(SLEEVE_TILT)
         p.resetTransform()
-        vistas.blit(p, rec, fx + out * math.cos(t), fy - 0.03 * S + out * math.sin(t))
-        vistas.blit(p, sl, fx, fy, 1.0, 0.85)
+        keep = 1.0 - so.level if so else 1.0  # sin letra sube la funda grande (_solo_sleeve)
+        vistas.blit(p, rec, fx + out * math.cos(t), fy - 0.03 * S + out * math.sin(t), 1.0, keep)
+        vistas.blit(p, sl, fx, fy, 1.0, 0.85 * keep)
     p.setTransform(QTransform().translate(cx, cy).rotate(rot) * M)
     vistas.blit(p, st["label"], 0, 0)
+    if so:
+        vistas.blit(p, _round_cover(st, so, 2 * vinyl.LABEL * R), 0, 0, 1.0, so.level)
     # --- letras en el surco: de la más nueva a la más vieja, con tope ---
     times_f, ends_f, js = _lines(st, win) if win.lines else ([], [], [])
     tones = (accent, second)
@@ -730,6 +788,8 @@ def paint(win, p, now, w, h):
             p.setTransform(QTransform(s, -c, c, s, cx + rr * c, cy + rr * s) * M)
             vistas.blit(p, pm, 0, 0, 1.0, a)
     p.setTransform(M)
+    if so:
+        _solo_disc(st, p, so, G, accent, light)
     # --- drop: anillos de luz que recorren los surcos hacia dentro ---
     if st["ring"] is not None:
         for sc, a in vinyl.rings(ddt):
@@ -774,7 +834,13 @@ def paint(win, p, now, w, h):
     p.setOpacity(1.0)
     if vistas.status(win, p, color.legible(accent, veil_rgb)):
         return
-    _lyrics(p, st, win, pos, h, G, accent, veil_rgb, tones, dur, ddt, M, A.lift)
+    up = 0.0
+    if so:
+        p.resetTransform()
+        _solo_sleeve(win, p, so, G, h)
+        p.setTransform(M)
+        up = 0.14 * h * so.level
+    _lyrics(p, st, win, pos, h, G, accent, veil_rgb, tones, dur, ddt, M, A.lift, up)
     p.resetTransform()
     p.setOpacity(1.0)
 
@@ -822,12 +888,12 @@ def _sparks(p, st, G, pos, dur, ddt, light, M):
                     (3 + 6 * size) / 32, a)
 
 
-def _lyrics(p, st, win, pos, h, G, accent, veil_rgb, tones, dur, ddt, M, lift):
+def _lyrics(p, st, win, pos, h, G, accent, veil_rgb, tones, dur, ddt, M, lift, up=0.0):
     """Columna de letra: palabra grande, línea pequeña (cruce común de arc) y siguiente al 30 %; vuelos al surco."""
     times_f, ends_f, js = _lines(st, win)
     x0, maxw, R, cx, cy = G["x0"], G["maxw"], G["R"], G["cx"], G["cy"]
     big = BIG * h
-    yb = 0.40 * h
+    yb = 0.40 * h - up
     yl = yb + 0.62 * big  # arriba de la línea pequeña
     vistas.blit(p, st["veil"], x0 + 0.5 * maxw, yb + 0.5 * big, 1.0, 0.75 + 0.25 * lift)
     snap = win.snap
